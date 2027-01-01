@@ -241,7 +241,8 @@ export class Changes {
       const watchConds = conditionsIn(shaped.terms).map(parseCondition).filter((x): x is NonNullable<typeof x> => Boolean(x));
       if (watches.length > 0 && watchConds.length === watches.length && cases.some((k) => watchConds.every((wc) => compare(wc, factsOf(k)) === false))) return refuseWith(`The cited cases contradict the proposed watch condition (${conditionsIn(shaped.terms).join(", ")})`, cases, { ...shaped });
       // A watch on the very fact the cases are cited for must be one they meet.
-      if (watchConds.some((wc) => wc.fact === shows.fact && cases.some((k) => compare(wc, factsOf(k)) === false))) return refuseWith(`The cited cases contradict the proposed watch condition (${conditionsIn(shaped.terms).join(", ")})`, cases, { ...shaped });
+      // Any one watch starts the duty, so another that they do meet, or that asks nothing, is enough.
+      if (watchConds.length === watches.length && cases.some((k) => watchConds.some((wc) => wc.fact === shows.fact && compare(wc, factsOf(k)) === false) && !watchConds.some((wc) => compare(wc, factsOf(k)) === true))) return refuseWith(`The cited cases contradict the proposed watch condition (${conditionsIn(shaped.terms).join(", ")})`, cases, { ...shaped });
     }
     // 2. Answer the five discovery questions from records BEFORE deciding or recording any outcome.
     const answers = await this.answers(tenant, shaped, by.record, cases, own), done = { ...shaped, answers, ...stillStarts(shaped.terms, cases) };

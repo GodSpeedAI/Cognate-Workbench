@@ -36,7 +36,8 @@ for (const outcome of ["inside the permission", "past its expiry"] as const) {
         // Stopped while SEA-Forge is still out of reach: the answer of the model comes too late to be used.
         release();
         await until(async () => (await theirs()).status === "stopped", "the work was not stopped");
-        expect((await theirs()).steps[0].status).not.toBe("done");
+        // Marked as ended, not as still being worked on, or a later try would begin nothing.
+        expect((await theirs()).steps[0].status).toBe("failed");
       } else {
         release();
         await until(async () => (await theirs()).steps[0].status === "done", "the work inside the permission did not finish");

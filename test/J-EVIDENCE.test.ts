@@ -204,6 +204,8 @@ liveSettlementTest("J-EVIDENCE: EVID-4 correlated pre-work CEP criterion -> Real
       await changedIs((h) => { h.seen.recorded.digest = "0".repeat(64); }, "observation: RealityTrace's record has changed");
       await changedIs((h) => { h.seen.recorded.at[0].append_ordinal = 999_999; }, "observation: RealityTrace no longer has the record");
       await changedIs((h) => { h.found = "case nothing\n"; }, "observation: what was found no longer holds");
+      // Every expected line is still there, and yet it is not what was looked at.
+      await changedIs((h) => { h.found += "and something nobody saw\n"; }, "observation: RealityTrace has no record that matches it");
       // Settled before 0.7.1, without the position: the same ledger still proves it, and still refuses it once it is changed.
       {
         const before = JSON.parse(JSON.stringify(heldA)); delete before.seen.recorded;

@@ -25,6 +25,9 @@ test("EVID-3: deriveTeamObservedFacts separates completed (done) from settled", 
     runs: {}, claims: [],
   } as Any;
   const out = deriveTeamObservedFacts(team, [doneUnsettled, doneSettled] as never);
+  // Once its settled record is in doubt it is not counted or listed as settled.
+  const doubted = deriveTeamObservedFacts(team, [doneUnsettled, doneSettled] as never, [], new Map([[(doneSettled as { caseId: string }).caseId, {}]]));
+  expect([out.observedState.settled, doubted.observedState.settled, doubted.settlements]).toEqual([1, 0, []]);
   expect(out.observedState.completed).toBe(2);
   expect(out.observedState.settled).toBe(1);
 });

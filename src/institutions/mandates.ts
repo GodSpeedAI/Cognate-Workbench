@@ -844,10 +844,11 @@ export class StandingWork {
       const watch = watchOf(m, s);
       // Full: it stays in the queue until there is a place. Until then the team it came from starts nothing new (`evaluate`).
       if (watch && !this.hold(m, { key: s.key, why: `${s.type} from ${s.source.startsWith("institution:") ? s.facts.organization ?? "another team" : s.source}`, facts: s.facts, chain: s.chain, since: s.at })) { held = true; continue; }
-      if (watch) { count++; dispositions.push({ mandateId: id, outcome: "queued", at }); }
-      else { dispositions.push({ mandateId: id, outcome: "skipped_no_match", at, reason: "Watch condition did not match event facts" }); }
       m.heard = [...m.heard, s.key].slice(-KEEP_HEARD);
       await this.keep(tenant, m, version);
+      // Said only once the duty has it on record.
+      if (watch) { count++; dispositions.push({ mandateId: id, outcome: "queued", at }); }
+      else { dispositions.push({ mandateId: id, outcome: "skipped_no_match", at, reason: "Watch condition did not match event facts" }); }
       had.push(id);
     } catch (error) { failed = error; }
     // It stays queued until everyone has it, with who had it: a mandate remembers only the last names it heard.
@@ -1382,6 +1383,8 @@ export class StandingWork {
         throw new Error("That has been settled already. Nothing was changed");
       }
     }
+    // These set the duty to work again, or allow it more. That is its owner's, whether it is done on its page or in answer to its question.
+    if (["leave", "more", "resume", "renew"].includes(choice)) this.ownerActs((await this.institutions.institution(ctx.tenant, m.institutionId)).record, m.terms, ctx.actor.id);
     if (choice === "end") { this.endMandate(m, "Ended by a person"); }
     else if (choice === "leave") { const dropped = m.pending.shift(); if (dropped) this.recordDisposition(m, { key: dropped.key, why: dropped.why, outcome: "declined_by_person", at: this.iso(), reason: "Left out by a person" }); await this.resume(ctx.tenant, m); }
     else if (choice === "more" && m.paused?.why === "payment") { m.morePay = (m.paid ?? 0) + paymentOf({ ...m.terms.facts, ...m.pending[0]?.facts }) - (m.terms.limits.payment ?? 0); await this.resume(ctx.tenant, m); }

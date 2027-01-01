@@ -208,6 +208,14 @@ test("MAND-1: only the person who answers for a duty starts it, starts it again 
     await expect(as("actor:hal", "mandate.manage", { mandateId: p.mandateId, action: "revise", terms: { direction: "Something else" }, why: "I want it" })).rejects.toThrow("actor:hal is not authorized");
     await as("actor:hal", "mandate.manage", { mandateId: p.mandateId, action: "pause" });
     await expect(as("actor:hal", "mandate.manage", { mandateId: p.mandateId, action: "resume" })).rejects.toThrow("actor:hal is not authorized");
+    // Paused by a fault, it asks a person. Answering is the same act by another way in.
+    const at = `institutions:mandate:${p.mandateId}`, kept = (await l.institutions.read<Any>("local", at));
+    await l.institutions.write("local", at, { ...kept.record!, paused: { ...kept.record!.paused, why: "failures" } }, kept.version);
+    await l.institutions.standing.index("local", (w) => { w.asks[p.mandateId] = true; });
+    const asked = (await items(app)).find((i: Any) => i.mandateId === p.mandateId)!;
+    for (const choice of asked.choices.map((c: Any) => c.id).filter((c: string) => ["resume", "more", "renew", "leave"].includes(c)))
+      await expect(as("actor:hal", "institution.answer", { item: asked.id, choice, expectedDigest: asked.digest })).rejects.toThrow("actor:hal is not authorized");
+    expect(asked.choices.some((c: Any) => c.id === "resume")).toBe(true);
     expect((await mandateOf(app, p.mandateId)).status).toBe("paused");
     await as("operator", "mandate.manage", { mandateId: p.mandateId, action: "resume" });
     expect((await mandateOf(app, p.mandateId)).status).toBe("active");

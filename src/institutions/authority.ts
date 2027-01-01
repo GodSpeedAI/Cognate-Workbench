@@ -326,7 +326,8 @@ export function seaForgeWork(options: { readonly authority: ExternalAuthority; r
         if (!kept?.at.length) return settledBeforeRecorded(held, rows);
         const now = kept.at.map((p) => rows.find((r) => r.ledger_id === p.ledger_id && r.append_ordinal === p.append_ordinal));
         if (now.some((r) => !r)) return "RealityTrace no longer has the record";
-        return digestOfText(canonicalJson(now)) === kept.digest ? undefined : "RealityTrace's record has changed";
+        if (digestOfText(canonicalJson(now)) !== kept.digest) return "RealityTrace's record has changed";
+        return settledBeforeRecorded(held, now.flatMap((r) => r ?? [])); // and it is the record of what is kept here
       });
     },
     async submit(held, seen) {

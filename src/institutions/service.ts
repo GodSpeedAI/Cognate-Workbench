@@ -17,7 +17,7 @@ import { assertSeparated, doer, identity, MAX_FACT_CHARS, readBindings, readFact
 import { brief, compilePlan, placeOf, waitsOn, type Plan } from "./plan.ts";
 import { program } from "./programs.ts";
 import type { Slot } from "./authority.ts";
-import { caseAcceptanceState, casePermissionState, caseSettlementState, returnedNote, type CaseSettlementState } from "../domain/workStates.ts";
+import { caseAcceptanceState, casePermissionState, caseSettlementState, currentPermitsOf, returnedNote, type CaseSettlementState } from "../domain/workStates.ts";
 import { ANY as ANY_CELL, cellOf, sendKey, sentUnder, type Cells } from "./cells.ts";
 import { settledDoubts, settledRecordAltered } from "./authority.ts";
 import { bindingsOf } from "./conflicts.ts";
@@ -151,7 +151,7 @@ export function reconstructInterTeamState(
             .map(([id, s]) => `${id}: ${s.output}`)
             .join("\n");
       // No ledger is read here: only what the record itself shows. RealityTrace is asked where a case is read or told.
-      const altered = Object.values(child.permits ?? {}).flatMap(({ held }) => (held?.settlement?.status === "settled" ? settledRecordAltered(held) ?? [] : []))[0];
+      const altered = currentPermitsOf(child).flatMap(({ held }) => (held?.settlement?.status === "settled" ? settledRecordAltered(held) ?? [] : []))[0];
       completions.push({
         // From the providing team's own case record, by the one rule. Without its model nothing is taken as checked.
         settlement: altered ? "rejected" : caseSettlementState(childInst?.manifest ?? { interactions: [] } as unknown as Manifest, child),
@@ -893,6 +893,8 @@ export class InstitutionsService {
         const lapsed = await this.cells?.lapsed(c), a = lapsed ? (await this.experts.state(ctx.tenant)).assignments[run.assignmentId] : undefined;
         if (a && isUnfinished(a)) {
           await this.experts.command("team.cancel", { assignmentId: a.id, attempt: a.attempt, requestId: `permission-over:${a.id}` }, ctx);
+          // Nothing it made since is taken. What it was at is marked as ended, so that it can be tried again once there is permission.
+          for (const id of item.interactions) if (!settled(c.steps[id]!)) c.steps[id] = { ...c.steps[id]!, status: "failed" };
           stop(lapsed!); return save();
         }
         const stuck = await this.harvest(ctx.tenant, c, item, run.assignmentId, run);
@@ -1182,7 +1184,7 @@ export class InstitutionsService {
     const rawCases = (await Promise.all(record.caseIds.map(async (id) => (await this.read<InstitutionCase>(tenant, caseThread(id))).record))).flatMap((c) => c ?? []);
     const work = await this.standing.work(tenant);
     const doubts = await settledDoubts(rawCases, this.cells?.authority);
-    const derived = deriveTeamObservedFacts(record, rawCases, Object.entries(work.open).map(([caseId, o]) => ({ caseId, ...o })));
+    const derived = deriveTeamObservedFacts(record, rawCases, Object.entries(work.open).map(([caseId, o]) => ({ caseId, ...o })), doubts);
     const cases = await Promise.all(rawCases.map(async (c) => {
       const used = revisionOf(record, c.revision);
       // An answer is checked against the case as it is kept, so that is what the digest is of.

@@ -81,7 +81,10 @@ export function deriveTeamObservedFacts(
   team: Pick<Institution, "institutionId" | "title" | "manifest">,
   cases: readonly InstitutionCase[],
   openIndex: readonly { readonly caseId?: string; readonly institutionId: string; readonly status: string; readonly claims?: readonly { readonly resource: string; readonly amount: number }[] }[] = [],
+  /** Cases whose settled record no longer holds, or cannot be checked now. They are not counted as settled. */
+  doubted: ReadonlyMap<string, unknown> = new Map(),
 ) {
+  const isSettled = (c: InstitutionCase) => !doubted.has(c.caseId) && caseSettlementState(team.manifest, c) === "settled";
   let openCount = 0, waitingCount = 0, stoppedCount = 0, completedCount = 0, settledCount = 0, totalTokens = 0;
   const resourceTotals = new Map<string, number>();
   const countedCaseIds = new Set<string>();
@@ -94,7 +97,7 @@ export function deriveTeamObservedFacts(
     totalTokens += caseTokens;
     if (c.status === "done") {
       completedCount++;
-      if (caseSettlementState(team.manifest, c) === "settled") settledCount++;
+      if (isSettled(c)) settledCount++;
     } else if (c.status === "stopped" || c.closed) stoppedCount++;
     else if (c.status === "waiting") waitingCount++;
     else openCount++;
@@ -123,7 +126,7 @@ export function deriveTeamObservedFacts(
     }
     // A settlement step that ran is not a settlement: one that was refused or is still unanswered is not listed.
     for (const i of team.manifest.interactions) {
-      if (i.kind !== "settlement" || c.status !== "done" || caseSettlementState(team.manifest, c) !== "settled") continue;
+      if (i.kind !== "settlement" || c.status !== "done" || !isSettled(c)) continue;
       const step = c.steps[i.id];
       if (step && step.status === "done") {
         settlements.push({ caseId: c.caseId, interaction: i.id, status: step.status, settledAt: step.endedAt ?? null, standing: "observed" });
