@@ -5,8 +5,8 @@
  *   bun run scripts/watch-held.ts --repo OWNER/NAME [--repo ...] --keep FILE [--every 120] [--workbench URL --key FILE [--start DUTY]]
  *
  * GitHub holds the checks of a pull request that a robot opened until a person lets them start. Unanswered, they are marked failed after a month.
- * `familiar` is "yes" only when the release robot opened it from this repository, the commit is still its newest, and all it changes is version
- * numbers and the text of a changelog. Whatever cannot be read, or is anything else, is "no" and goes to a person. No model is asked.
+ * `familiar` is "yes" only when the release robot opened it from this repository, the commit is still its newest, and all it changes is
+ * the project's own version numbers and the text of a changelog. Whatever cannot be read, or is anything else, is "no" and goes to a person. No model is asked.
  *
  * `--start` lets familiar ones begin. It asks Workbench each time whether the responsibility of that id is in force on terms that leave the
  * familiar ones to this check (it wakes only for `familiar = no`). When those terms are taken back, nothing is started any more.
@@ -25,6 +25,55 @@ const TEXT = /(^|\/)CHANGELOG\.md$/;
 const VERSIONED = /(^|\/)(\.?release-please-manifest\.json|version\.txt|Cargo\.toml|Cargo\.lock|package\.json|package-lock\.json|bun\.lock|pyproject\.toml|uv\.lock|tauri\.conf\.json)$/;
 /** One version that is a whole quoted value or a whole line. Never part of a command, a range, an address or a path. */
 const VERSION = /(?<=")v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?(?:\+[0-9A-Za-z.]+)?(?=")|^\s*v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?(?:\+[0-9A-Za-z.]+)?\s*$/g;
+const MANIFEST = /(^|\/)\.?release-please-manifest\.json$/;
+
+interface Bump { readonly from: string; readonly to: string; readonly line: string; readonly at: number; readonly block: Block }
+/** What is in sight around a changed line: the table or entry it sits in, and whether that entry is fetched from somewhere else. */
+interface Block { table: string | null; outside: boolean }
+/** A TOML table header, or the key that opens an entry of `package-lock.json`. */
+const TABLE = /^\s*\[+\s*([^\]]+?)\s*\]+\s*(?:#.*)?$|^\s*"([^"]*)"\s*:\s*\{\s*$/;
+/** A table's name as TOML reads it: quotes and the spaces around dots change nothing. A dot inside quotes stays in quotes. */
+const named = (table: string): string => (table.match(/"[^"]*"|'[^']*'|[^.\s]+/g) ?? []).map((k) => k.replace(/^(["'])([^.]*)\1$/, "$2")).join(".");
+/** A lockfile's line saying the entry comes from a registry, a repository or an address. */
+const FETCHED = /^\s*source\s*=\s*(?:"(?:registry|sparse|git)\+|\{\s*(?:registry|git|url)\s*=)/;
+/** Each version a patch changes, or null when it changes anything besides versions. */
+const bumps = (patch: string): Bump[] | null => {
+  const out: string[] = [], into: string[] = [], blocks: Block[] = [];
+  let block: Block = { table: null, outside: false };
+  for (const l of patch.split("\n")) {
+    const text = l.slice(1), header = TABLE.exec(text);
+    // Nothing is known across the gap between two hunks.
+    if (l.startsWith("@@")) block = { table: null, outside: false };
+    else if (header) block = { table: header[1] === undefined ? header[2]! : named(header[1]), outside: header[2]?.includes("node_modules/") ?? false };
+    if (FETCHED.test(text)) block.outside = true;
+    if (l.startsWith("-")) out.push(text);
+    if (l.startsWith("+")) { into.push(text); blocks.push(block); }
+  }
+  const bare = (l: string): string => l.replace(VERSION, "0");
+  const count = (l: string): number => [...l.matchAll(VERSION)].length;
+  if (!out.length || out.length !== into.length || out.some((l, n) => bare(l) !== bare(into[n]!) || count(l) !== count(into[n]!) || l === into[n])) return null;
+  return into.flatMap((line, n) => {
+    const before = [...out[n]!.matchAll(VERSION)];
+    return [...line.matchAll(VERSION)].flatMap((m, i) => (before[i]![0].trim() === m[0].trim() ? [] : [{ from: before[i]![0].trim(), to: m[0].trim(), line, at: m.index, block: blocks[n]! }]));
+  });
+};
+/** The tables in which a bare `version` is the project's own. */
+const PROJECT = new Set(["package", "workspace.package", "project", "tool.poetry"]);
+/**
+ * Whether this is a place that holds the project's own version. A dependency is named by its key, its table or where it is
+ * fetched from, so its version is not one: a third-party bump changes what the checks install. When the table is out of
+ * sight, it is not one either.
+ */
+const own = (filename: string, { line, at, block }: Bump): boolean => {
+  if (MANIFEST.test(filename) || /(^|\/)version\.txt$/.test(filename)) return true;
+  if (block.outside) return false;
+  const before = line.slice(0, at);
+  if (filename.endsWith(".json") || filename.endsWith("bun.lock")) return /"version"\s*:\s*"$/.test(before);
+  // The version beside a dependency taken from this repository by path.
+  if (/\bpath\s*=\s*"/.test(line) && /[{,]\s*version\s*=\s*"$/.test(before)) return true;
+  // TOML: the package's own `version`. A lockfile names no such table: there, an entry fetched from elsewhere was refused above.
+  return /^\s*version\s*=\s*"$/.test(before) && (filename.endsWith(".lock") || PROJECT.has(block.table ?? ""));
+};
 
 /** Why it is not a familiar one, or null when it is. */
 export function strange(h: Held): string | null {
@@ -35,13 +84,21 @@ export function strange(h: Held): string | null {
   if (!h.files.length) return "it changes nothing";
   // GitHub gives at most 300 files. There may be more that were not seen.
   if (h.files.length >= 300) return "it changes too much to be read";
+  const changes: { readonly filename: string; readonly bumps: readonly Bump[] }[] = [];
   for (const f of h.files) {
     if (TEXT.test(f.filename) && (f.status === "modified" || f.status === "added")) continue;
     if (!VERSIONED.test(f.filename) || f.status !== "modified") return `it changes ${f.filename}`;
     if (f.patch === undefined) return `the change to ${f.filename} is too large to be read`;
-    const lines = f.patch.split("\n"), out = lines.filter((l) => l.startsWith("-")).map((l) => l.slice(1)), into = lines.filter((l) => l.startsWith("+")).map((l) => l.slice(1));
-    const bare = (l: string): string => l.replace(VERSION, "0");
-    if (!out.length || out.length !== into.length || out.some((l, n) => bare(l) !== bare(into[n]!) || l === into[n])) return `it changes more than a version in ${f.filename}`;
+    const found = bumps(f.patch);
+    if (!found) return `it changes more than a version in ${f.filename}`;
+    changes.push({ filename: f.filename, bumps: found });
+  }
+  // `v1.2.3` and `1.2.3` are the same version.
+  const step = (b: Bump): string => `${b.from.replace(/^v/, "")} ${b.to.replace(/^v/, "")}`;
+  // The release manifest says which versions are being released. Any other step is someone else's version.
+  const released = new Set(changes.filter((c) => MANIFEST.test(c.filename)).flatMap((c) => c.bumps.map(step)));
+  for (const c of changes) {
+    if (c.bumps.some((b) => !own(c.filename, b) || !released.has(step(b)))) return `it changes a version that is not the one being released in ${c.filename}`;
   }
   return null;
 }

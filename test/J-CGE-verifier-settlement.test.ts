@@ -17,7 +17,7 @@
 //     the live assertions require SEA-Forge's accepted criterion decision. This is the #221 S0
 //     probe (SEA main pin in scripts/setup-sea-stack.sh, RealityTrace 0.6.0): it currently fails
 //     at criterion-bound run.start admission — see the BLOCKER note above the live test.
-import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, writeFile, symlink } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -58,7 +58,7 @@ const INSTRUMENT: CriterionInstrument = {
 // record {identity, revision} (the #214 binding convention), computed from a literal here.
 const INSTRUMENT_DIGEST_HEX = createHash("sha256").update('{"identity":"instrument:json-check","revision":"rev-1"}').digest("hex");
 
-function approveView(taskId: string) {
+function approveView(taskId: string, material = INSTRUMENT.materialUnderTest.identity) {
   const approved = adoptCriterion(
     {
       task: { owner: "cognate-workbench", kind: "task", identity: `task:${taskId}`, revision: "rev-1" },
@@ -68,7 +68,7 @@ function approveView(taskId: string) {
         kind: "test", expectedProperty: "config parses", units: "boolean", requiredStatus: "required",
         measurementInputs: ["config.json"], effectiveInvocation: "bun test", containmentScope: "linux-bubblewrap", unobservedLimits: [],
       },
-      instrument: INSTRUMENT,
+      instrument: { ...INSTRUMENT, materialUnderTest: { identity: material, revision: "rev-1" } },
       approvalRef: "approval:test-215",
       requirementSource: "issue:test#215",
     },
@@ -243,6 +243,8 @@ describe("#215 SxrIngestCli command deadline (a hanging CLI cannot hold the sett
 // Fixture rig: fake SEA socket + stub SXR CLI + fake contained provider.
 // ---------------------------------------------------------------------------------------------
 interface RigOpts {
+  /** Changes the workspace before the run starts. */
+  readonly prepare?: (ws: string) => Promise<void>;
   readonly exitCode?: number;
   readonly timedOut?: boolean;
   readonly showing?: "eligible" | "ineligible" | "absent";
@@ -269,6 +271,9 @@ interface RigOpts {
   readonly caseContext?: { readonly caseId: string; readonly planItemId: string; readonly episodeRef: string; readonly assignmentId: string };
   /** The trace-id frozen on run.started from the start's traceparent (SEA-Forge#142 S2). */
   readonly traceId?: string;
+  /** SEA-Forge#293: the pinned material identity, and what happens in the workspace while the verifier runs. */
+  readonly material?: string;
+  readonly duringExec?: (wsRoot: string) => Promise<void>;
 }
 
 async function setupRig(opts: RigOpts = {}) {
@@ -277,10 +282,11 @@ async function setupRig(opts: RigOpts = {}) {
   const { mkdir } = await import("node:fs/promises");
   await mkdir(wsRoot, { recursive: true });
   await writeFile(join(wsRoot, "config.json"), "{}\n");
+  await opts.prepare?.(wsRoot);
   const runId = "run-215-1";
   const workspaceId = "ws-215";
   const taskId = "t-215";
-  const { view } = approveView(taskId);
+  const { view } = approveView(taskId, opts.material);
   const binding = {
     version: "cge.admission-binding.v1",
     workspace: { owner: "cognate-workbench", kind: "workspace", identity: `workspace:${workspaceId}`, revision: "rev-1" },
@@ -406,6 +412,7 @@ async function setupRig(opts: RigOpts = {}) {
     process: {
       async exec(spec: any) {
         execCalls.push(spec);
+        await opts.duringExec?.(wsRoot);
         const mode = opts.showing ?? "eligible";
         const showing = mode === "absent" ? undefined : {
           id: `showing-${spec.invocation?.id ?? "x"}`,
@@ -614,6 +621,8 @@ describe("#215 fixture: approved criterion runs contained, settles from SEA's de
       expect(event.expectation_refs).toEqual(["question:crit-ac-1"]);
       expect(event.emitter.signature).toMatchObject({ key_id: "wl:wp33-test/1", alg: "ed25519" });
       expect(cand.extensions["sxr.observation_references_binding"]).toMatchObject({ key_id: "wl:wp33-test/1", alg: "ed25519" });
+      // SEA-Forge#293: material:config.json names a real file, so its bytes' SHA-256 ("{}\n") is signed in.
+      expect(refs.measured_content_sha256).toBe("ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356");
       // Evidence anchor seam (#215/#64): the anchor is minted BEFORE ingest, for exactly the
       // candidate's source.record_id (no second identity), with a deterministic honest payload.
       const anchorCalls = await rig.anchorArgs();
@@ -704,7 +713,7 @@ describe("#215 fixture: approved criterion runs contained, settles from SEA's de
       });
       // R6: assignment/trace stay OUT of the six-reference qualification set.
       expect(Object.keys(cand.extensions["sxr.observation_references"]).sort()).toEqual(
-        ["attempt", "criterion", "expectation", "instrument", "invocation", "run", "showing"],
+        ["attempt", "criterion", "expectation", "instrument", "invocation", "measured_content_sha256", "run", "showing"],
       );
       const evidence = rig.lastEvidence();
       expect(evidence.payload).toMatchObject({ caseId: frozen.caseId, planItemId: frozen.planItemId, assignmentId: frozen.assignmentId, traceId: TRACE });
@@ -712,6 +721,46 @@ describe("#215 fixture: approved criterion runs contained, settles from SEA's de
       expect(record.payload).toMatchObject({ caseId: frozen.caseId, assignmentId: frozen.assignmentId, traceId: TRACE });
     } finally { await rig.close(); }
   }, 30_000);
+
+  const sentDigest = async (opts: RigOpts) => {
+    const rig = await setupRig(opts);
+    try {
+      await rig.orchestrator.settleRun(rig.runId);
+      return (await rig.candidate()).extensions["sxr.observation_references"].measured_content_sha256;
+    } finally {
+      await rig.close();
+    }
+  };
+
+  test("SEA-Forge#293: no digest is sent unless the material names one real file inside the workspace", async () => {
+    // Abstract name, missing file, directory, no prefix, and escapes (a real file outside).
+    for (const material of ["material:config", "material:.", "config.json", "material:../rt-stub", "material:/etc/hostname"]) {
+      expect([material, await sentDigest({ material })]).toEqual([material, undefined]);
+    }
+    const linkOut = async (ws: string) => { await symlink("../rt-stub", join(ws, "link")); };
+    expect(await sentDigest({ material: "material:link", duringExec: linkOut })).toBeUndefined();
+    // A link already there when the run starts reaches the containment check itself.
+    expect(await sentDigest({ material: "material:link", prepare: linkOut })).toBeUndefined();
+  });
+
+  test("SEA-Forge#293: a file that changes while the verifier runs sends no digest", async () => {
+    expect(await sentDigest({ duringExec: (ws) => writeFile(join(ws, "config.json"), "{\"changed\":true}\n") })).toBeUndefined();
+  });
+
+  test("SEA-Forge#293: crash-replay keeps the recorded digest without re-reading the file", async () => {
+    const rig = await setupRig({ crashAfterIngest: true });
+    try {
+      await rig.orchestrator.settleRun(rig.runId).catch(() => {});
+      await writeFile(join(rig.dir, "ws", "config.json"), "later\n");
+      await rig.orchestrator.settleRun(rig.runId);
+      const lines = await rig.candidateLines();
+      expect(lines).toHaveLength(2);
+      expect(lines[1]).toBe(lines[0]!);
+      expect(rig.lastEvidence().payload.measuredContentSha256).toBe("ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356");
+    } finally {
+      await rig.close();
+    }
+  });
 
   test("missing showing: chain presented WITHOUT a showing, SEA inconclusive preserved with attempt+observation links", async () => {
     const rig = await setupRig({ showing: "absent" });

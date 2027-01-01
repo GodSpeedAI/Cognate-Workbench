@@ -65,6 +65,27 @@ export function classifyCaseWork(
   return { productiveSteps, adminSteps, productiveMs, adminStepMs };
 }
 
+/**
+ * How long a case's own steps took to run, evidence-producing work apart from settlement (SCALE-2). This is execution, not the
+ * later check of the records. A program step's `durationMs` is the program alone: writing its result down is not in it.
+ * A settlement step counts as settlement even when it also keeps evidence, so that no time is counted twice.
+ */
+export function phaseDurations(
+  inst: { readonly manifest: { readonly interactions: readonly { readonly id: string; readonly kind?: string; readonly evidence?: string | null }[] } },
+  c: { readonly steps: Readonly<Record<string, { readonly status?: string; readonly startedAt?: string | null; readonly endedAt?: string | null; readonly durationMs?: number }>> },
+): { evidenceProductionMs: number[]; settlementExecutionMs: number[] } {
+  const evidenceProductionMs: number[] = [], settlementExecutionMs: number[] = [];
+  for (const step of inst.manifest.interactions) {
+    const rec = c.steps[step.id];
+    if (!rec || (rec.status !== "done" && rec.status !== "failed")) continue;
+    const into = step.kind === "settlement" ? settlementExecutionMs : step.evidence ? evidenceProductionMs : undefined;
+    const ms = rec.durationMs ?? Date.parse(rec.endedAt ?? "") - Date.parse(rec.startedAt ?? "");
+    // A step with no recorded time is left out, never counted as taking none.
+    if (into && Number.isFinite(ms) && ms >= 0) into.push(ms);
+  }
+  return { evidenceProductionMs, settlementExecutionMs };
+}
+
 /** Reads total user+system CPU ms for a child process on Linux via /proc/<pid>/stat; returns null if unavailable. */
 export async function readProcCpuMs(pid: number | undefined): Promise<number | null> {
   if (!pid) return null;

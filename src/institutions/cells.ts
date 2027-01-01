@@ -702,6 +702,8 @@ export class Cells {
       ?? Object.values(rec.guests).find((x) => x.cellId === e.from);
     if (!g || g.cellId !== e.from || g.status !== "active") throw new Refused("the cell that holds it has withdrawn the permission to ask");
     if (g.expiresAt <= this.iso()) throw new Refused("the permission to ask has run out");
+    // One cell may hold a permission for each of several teams. Only the one for this team can give its case up.
+    if (mine && mine.institutionId !== g.institutionId) throw new Refused("it was asked of another team before");
     if (mine) { await this.institutions.standing.close(this.tenant, caseId, `The cell that asked for this gave it up${reason ? `: ${reason}` : ""}`, asPerson(this.tenant, mine.openedBy)); return {}; }
     // Given up before it ever came here. Should the request still arrive, it is too late.
     await this.change((r) => { for (const [id, w] of Object.entries(r.waits ?? {})) if (w.q.claims.case === caseId) delete r.waits![id]; const gx = r.guests[g.id]; if (gx && gx.status === "active" && !gx.dropped?.includes(requestId)) gx.dropped = [...(gx.dropped ?? []), requestId].slice(-100); });

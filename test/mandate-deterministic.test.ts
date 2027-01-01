@@ -2,57 +2,13 @@
 // Uses the real InstitutionsService, StandingWork, and Changes classes over a pure in-memory store with an injectable clock.
 // Zero HTTP servers, zero PostgreSQL/SQLite, zero external binaries.
 import { describe, expect, test } from "bun:test";
-import type { HandlerContext } from "@godspeedai/cognate-kernel-api";
 import { wider } from "../src/institutions/changes.ts";
-import { holdKey, mandateEvidenceMet, StandingWork, type Mandate, type Terms } from "../src/institutions/mandates.ts";
-import { decisionDigest, InstitutionsService } from "../src/institutions/service.ts";
+import { holdKey, mandateEvidenceMet, type Mandate, type Terms } from "../src/institutions/mandates.ts";
+import { decisionDigest } from "../src/institutions/service.ts";
 import { caseThread, mandateThread } from "../src/institutions/store.ts";
 import type { Binding, InstitutionCase, Manifest } from "../src/institutions/types.ts";
+import { BASE_TIME, DAY, makeInMemoryInstitutions } from "./in-memory-institutions.ts";
 import { holds, manifest, step } from "./institution-fixtures.ts";
-
-const DAY = 86_400_000;
-const BASE_TIME = Date.parse("2026-12-27T12:00:00.000Z");
-const person = (id = "operator"): HandlerContext => ({ tenant: "local", actor: { id, kind: "user" } }) as unknown as HandlerContext;
-
-function makeInMemoryInstitutions(initialNow = BASE_TIME) {
-  let now = initialNow;
-  const threads = new Map<string, { state: Record<string, unknown>; version: number }>();
-  const store = {
-    readSharedState: async (_caller: unknown, { threadId }: { threadId: string }) => {
-      const hit = threads.get(threadId);
-      return hit ? { state: structuredClone(hit.state), version: hit.version } : { state: {}, version: 0 };
-    },
-    updateSharedState: async (_caller: unknown, { threadId, expectedVersion, update }: { threadId: string; expectedVersion: number; update: { snapshot: Record<string, unknown> } }) => {
-      const current = threads.get(threadId)?.version ?? 0;
-      if (current !== expectedVersion) throw new Error(`version conflict on ${threadId}: ${current} !== ${expectedVersion}`);
-      const next = current + 1;
-      threads.set(threadId, { state: structuredClone(update.snapshot), version: next });
-      return { version: next };
-    },
-    readProjection: async (_caller: unknown, { name }: { name: string }) => {
-      if (name === "workspaces") return { rows: [{ key: "record/ws-1", value: { id: "ws-1", path: "/mem/ws-1" } }, { key: "current", value: "ws-1" }] };
-      return { rows: [] };
-    },
-  };
-  const experts = {
-    service: store,
-    caller: (tenant: string) => ({ tenant, actor: { id: "system", kind: "system" } }),
-    state: async () => ({ assignments: {}, teams: {}, experts: {} }),
-    command: async () => ({}),
-  };
-  const institutions = new InstitutionsService(experts as never);
-  institutions.standing = new StandingWork(institutions, () => now, async () => "a".repeat(40));
-  const cmd = <T = Record<string, any>>(capability: string, input: Record<string, unknown>, id = "operator") =>
-    institutions.command(capability, input, person(id)) as Promise<T>;
-  return {
-    institutions,
-    get standing() { return institutions.standing; },
-    get now() { return now; },
-    set now(v: number) { now = v; },
-    cmd,
-    turn: () => institutions.standing.evaluate("local"),
-  };
-}
 
 const shopManifest = (namespace: string, more: Partial<Manifest> = {}): Manifest => ({
   ...manifest([
@@ -310,6 +266,50 @@ describe("Standing responsibilities deterministic (service-free)", () => {
     expect(heldEnded?.why).toBe("ended");
   });
 
+  for (const how of ["expiry", "termination"] as const) {
+    test(`MAND-4: after ${how} a case under way starts no further step, in this team or another, until a person allows it`, async () => {
+      const h = makeInMemoryInstitutions();
+      const other = await activateTeam(h, "Yard", machineManifest("yard4"), machineBindings);
+      const team = await activateTeam(h, "Packing", machineManifest("pack4", {
+        interactions: [
+          step("look", "Manager", { requires_person: true }),
+          step("pack", "Clerk", { after: ["look"] }),
+          step("settle", "Gate", { kind: "settlement", after: ["pack"] }),
+        ],
+      }), [holds("Clerk", "institution", other), machineBindings[1]!, machineBindings[2]!]);
+      const duty = await activateMandate(h, team, { intervene: "risk = high" });
+      await h.cmd("mandate.observe", { source: "shop", type: "shelf.empty", eventId: "e1", facts: { shelf: "A", risk: "high" } });
+      await h.turn();
+      const items = async () => (await h.cmd<{ items: any[] }>("institution.attention", {})).items;
+      const answer = async (item: any, choice: string) => h.cmd("institution.answer", { item: item.id, choice, expectedDigest: item.digest, note: "done" });
+      const yardCases = async () => (await h.cmd<{ cases: any[] }>("institution.read", { institutionId: other })).cases;
+      // An approval given while the duty was in force.
+      await answer((await items()).find((i) => i.kind === "authority"), "finish");
+      await h.turn();
+      const look = (await items()).find((i) => i.kind === "step");
+      const caseId = look.caseId as string;
+      const now = async () => (await h.institutions.read<InstitutionCase>("local", caseThread(caseId))).record!;
+
+      // The folder changes and the duty then ends, while the person still has the step.
+      await h.cmd("mandate.manage", { mandateId: duty, action: "revise", terms: { workspaceId: "ws-2" }, why: "Moved" });
+      if (how === "expiry") h.now += 31 * DAY;
+      else await h.cmd("mandate.manage", { mandateId: duty, action: "end" });
+      await h.turn();
+      await answer(look, "done");
+      await h.turn(); await h.turn();
+      const held = await now();
+      expect([held.steps.look!.status, held.steps.pack!.status, held.held?.why]).toEqual(["done", "pending", how === "expiry" ? "expired" : "ended"]);
+      expect(await yardCases()).toHaveLength(0);
+
+      // Fresh authority lets it go on, and what is given out then is worked in the revised folder.
+      await answer((await items()).find((i) => i.kind === "authority" && i.caseId === caseId), "finish");
+      await h.turn(); await h.turn();
+      expect((await now()).steps.pack!.status).not.toBe("pending");
+      const [asked] = await yardCases();
+      expect((await h.institutions.read<InstitutionCase>("local", caseThread(asked.caseId))).record!.workspaceId).toBe("ws-2");
+    });
+  }
+
   test("MAND-7 & MAND-8: mixed evidence/nonexistent/mismatched/unrelated comparison refused, all 5 answers persisted before proposing, and authority answer governs delegated case.open", async () => {
     const h = makeInMemoryInstitutions();
     const store = await activateTeam(h, "Store", machineManifest("store7"), machineBindings);
@@ -397,6 +397,20 @@ describe("Standing responsibilities deterministic (service-free)", () => {
     const novel = await propose("ch-novel", dutyRaw(dirty, {}, { title: "Sweeping", serves: { kind: "policy", name: "Keep it clean" }, watches: [{ kind: "event", source: "shop", type: "sweep", when: null }] }));
     expect([novel.status, novel.outcome]).toEqual(["waiting", "change"]);
     expect(novel.answers!.needsAuthority.value).toMatchObject({ institution: "Store", role: "Manager", holder: "Mara" });
+
+    // What was answered is what is kept: each record holds all five, as returned.
+    for (const made of [able, tempDelegated, notCheaper, dup, novel]) {
+      const kept = (await h.standing.changes.read("local", made.id))!;
+      expect(Object.keys(kept.answers!).sort()).toEqual(["coveredBy", "needsAuthority", "standingCheaper", "teamsAble", "temporaryEnough"]);
+      expect(kept.answers).toEqual(made.answers);
+      expect([kept.status, kept.outcome]).toEqual([made.status, made.outcome]);
+    }
+    // None of the five outcomes made a duty: only the two activated by hand above are there.
+    expect((await h.cmd<{ mandates: any[] }>("mandate.list", {})).mandates.map((d) => d.terms.title).sort()).toEqual(["Shelves", "Yard clean"]);
+    // The two that answer with one case opened or will open it in the named team, and the refused ones opened none.
+    expect(tempDelegated.effect?.caseId).toBeString();
+    expect(notCheaper.effect).toBeUndefined();
+    expect(dup.effect).toBeUndefined();
   });
 
   test("MAND-9: wider() classification, delegated tightening & retirement persisted, wider & cross-duty changes stay unapplied", async () => {

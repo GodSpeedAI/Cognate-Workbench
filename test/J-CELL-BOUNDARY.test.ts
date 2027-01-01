@@ -3,6 +3,7 @@
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { Cells, LOST_MS, wrongReferences } from "../src/institutions/cells.ts";
+import { sha256 } from "../src/institutions/manifest.ts";
 import { schemaFor, sqlitePathFor } from "../src/store.ts";
 import { withExpertApp } from "./expert-helpers.ts";
 import { handmade, host, shopModel, stepOf, tick, two, until } from "./cell-helpers.ts";
@@ -491,3 +492,58 @@ test("J-CELL-BOUNDARY: what was expected is fixed when it is allowed; changed af
     expect(book.settlements).toHaveLength(1);
   });
 }, 60_000);
+
+test("J-CELL-BOUNDARY: at the moment a request leaves, SEA-Forge has already allowed exactly what is in it, every time it is sent", async () => {
+  const real = globalThis.fetch;
+  let book: ReturnType<typeof seaForgeBook> | undefined;
+  const left: { envelope: string; request: string; decided: string; allowed: boolean }[] = [];
+  // The cells take `fetch` when they are made, so this sees each request as the asking Workbench itself sends it.
+  globalThis.fetch = Object.assign((async (input: RequestInfo | URL, init?: RequestInit) => {
+    const raw = typeof init?.body === "string" ? init.body : "";
+    if (book && raw.includes('"kind":"ask"')) {
+      const { envelope } = JSON.parse(raw) as Any, b = envelope.body;
+      const request = sha256({ requestId: b.requestId, text: b.text, facts: b.facts, doneWhen: b.doneWhen, chain: b.chain });
+      // The proxy in the middle sends it on; only what the asking side sends first is its departure.
+      if (!left.some((l) => l.envelope === sha256(envelope))) left.push({ envelope: sha256(envelope), request, decided: b.decision.operationId, allowed: book.allowed("cell.work.send").some((a) => a.id === b.decision.operationId && a.claims.request === request) });
+    }
+    return real(input, init);
+  }) as typeof fetch, { preconnect: real.preconnect });
+  try {
+    await two(async ({ plant, shop, wire, mine, turn, books }) => {
+      book = books.shop;
+      wire.state.mode = "cut"; await fill(shop, mine); await until(async () => left.length >= 2, turn);
+      wire.state.mode = "open"; await until(async () => (await items(plant)).length === 1, turn);
+    });
+  } finally { globalThis.fetch = real; }
+  expect(left.length).toBeGreaterThanOrEqual(2);
+  expect(left.filter((l) => !l.allowed)).toEqual([]);
+  // Each sending has its own envelope, so its own digest there; what is asked, and under which decision, stays one.
+  expect(new Set(left.map((l) => l.envelope)).size).toBe(left.length);
+  expect(new Set(left.map((l) => l.request)).size).toBe(1);
+}, 90_000);
+
+test("J-CELL-BOUNDARY: the same team, in the same model, does work on two machines", async () => {
+  await two(async ({ shop, plant, supplier, mine, turn }) => {
+    await withExpertApp(quiet, async (plant2) => {
+      const again = await start(plant2, "Supplier", office("supplier"), officeHeld);
+      const identity = async (app: Parameters<typeof go>[0], id: string) => { const { institution } = await go(app, "institution.read", { institutionId: id }); return [institution.worldRef, institution.manifestDigest]; };
+      const team = await identity(plant, supplier);
+      expect(team).toEqual(await identity(plant2, again));
+      const model = await identity(shop, mine);
+      const doneBy = async (app: Parameters<typeof go>[0], id: string, turnBoth: () => Promise<void>, shelf: string) => {
+        await fill(shop, mine, shelf);
+        await until(async () => (await items(app)).length === 1, turnBoth);
+        await answer(app, (await items(app))[0]!, "done", `Sent ${shelf}`);
+        await until(async () => (await casesOf(shop, mine)).find((c) => c.facts.shelf === shelf)!.steps[0].status === "done", turnBoth);
+        expect((await casesOf(app, id)).map((c) => [c.facts.shelf, c.status])).toEqual([[shelf, "done"]]);
+        expect(await identity(app, id)).toEqual(team);
+      };
+      await doneBy(plant, supplier, turn, "A");
+      const invited = await go(plant2, "cell.invite", { institutionId: again, name: "The shop", url: `http://127.0.0.1:${plant2.app.cellPort}`, workspaceId: plant2.workspaceId, limits: { open: 2, perDay: 5 }, expiresAt: new Date(Date.now() + DAY).toISOString() });
+      const joined = await go(shop, "cell.join", { name: "Shop cell", code: invited.code });
+      await go(shop, "institution.rebind", { institutionId: mine, role: "Supplier", binding: holds("Supplier", "institution", joined.participant), expectedRevision: 1 });
+      await doneBy(plant2, again, async () => { await turn(); await tick(plant2); }, "B");
+      expect(await identity(shop, mine)).toEqual(model);
+    }, { cellPort: 0, workAuthority: seaForgeBook("plant2").port });
+  });
+}, 150_000);

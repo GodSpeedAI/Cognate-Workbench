@@ -477,7 +477,7 @@ describe("BUR-3: Recorded agreement threshold, governed adoption, unfamiliar esc
       repo: "GodSpeedAI/Cognate-Workbench", number: n, author: "github-actions[bot]",
       from: "GodSpeedAI/Cognate-Workbench", branch: "release-please--branches--main",
       sha: `sha${n}`, newest: `sha${n}`,
-      files: [{ filename: "package.json", status: "modified", patch: '-\t"version": "0.5.1",\n+\t"version": "0.5.2",' }],
+      files: [{ filename: "package.json", status: "modified", patch: '-\t"version": "0.5.1",\n+\t"version": "0.5.2",' }, { filename: ".release-please-manifest.json", status: "modified", patch: '-  ".": "0.5.1"\n+  ".": "0.5.2"' }],
       runs: [100 + n], link: `https://github.com/GodSpeedAI/Cognate-Workbench/pull/${n}`,
     });
     const strangeHeld: Held = {

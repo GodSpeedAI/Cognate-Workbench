@@ -899,3 +899,104 @@ describe("PR #139 CodeRabbit regressions: multi-step stage permits, unconfirmed 
     expect(after.open["case-confirmed"]).toBeUndefined();
   });
 });
+
+describe("FED proof gaps (service-free)", () => {
+  /** Two teams on one executing cell, and a hand-made peer that holds a permission for each. */
+  async function twoPermissions() {
+    const now = () => BASE_TIME;
+    const sup = makeInstitution("inst-sup", "Supplier", "supplier"), packer = makeInstitution("inst-pack", "Packer", "packer");
+    const plantSvc = makeMemoryService([sup, packer]);
+    const plant = new Cells(plantSvc, makeSecretStore(), "local", seaForgeBook("plant").port, now, directTransport(new Map()));
+    const peer = peerClient(now);
+    const permit = async (institutionId: string) => {
+      const inv = (await plant.command("cell.invite", { institutionId, name: "Shop", url: "http://127.0.0.1:9301", workspaceId: "ws-1", limits: { open: 5, perDay: 10 }, expiresAt: new Date(BASE_TIME + 86_400_000).toISOString() }, ctx())) as { code: string };
+      const d = JSON.parse(Buffer.from(inv.code, "base64url").toString()) as { cellId: string; id: string; secret: string };
+      await peer.call(plant, d.cellId, "join", { id: d.id, secret: d.secret, publicKey: peer.publicKey, name: "Shop" });
+      return d;
+    };
+    return { plant, plantSvc, peer, forSupplier: await permit(sup.institutionId), forPacker: await permit(packer.institutionId) };
+  }
+
+  test("FED-4 & FED-13: a permission for another team cannot give up a case, and the team's own permission still can", async () => {
+    const { plant, plantSvc, peer, forSupplier, forPacker } = await twoPermissions();
+    const opened = await peer.call(plant, forSupplier.cellId, "ask", { requestId: "req-1", text: "Fill A", facts: { shelf: "A" }, doneWhen: [], chain: [], permission: forSupplier.id });
+    expect(opened.body.ok).toBe(true);
+
+    const other = await peer.call(plant, forPacker.cellId, "ended", { requestId: "req-1", reason: "not mine to give up", permission: forPacker.id });
+    expect(other.body).toMatchObject({ ok: false, refused: "it was asked of another team before" });
+    expect(plantSvc.closedCases).toEqual([]);
+
+    const own = await peer.call(plant, forSupplier.cellId, "ended", { requestId: "req-1", reason: "mine", permission: forSupplier.id });
+    expect(own.body.ok).toBe(true);
+    expect(plantSvc.closedCases).toHaveLength(1);
+    await plant.stop();
+  });
+
+  test("FED-15: a usable cached offer that goes unreachable, silent or stale places nothing, without a restart", async () => {
+    let clock = BASE_TIME;
+    const now = () => clock;
+    const sup = makeInstitution("inst-sup", "Supplier", "supplier");
+    const routes = new Map<string, Cells>(), direct = directTransport(routes), heard: string[] = [];
+    let wire: "open" | "cut" | "silent" = "open";
+    const shopSend = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      heard.push((JSON.parse(String(init!.body)) as Signed).envelope.kind);
+      if (wire === "cut") throw new Error("unreachable");
+      if (wire === "silent") return new Promise<Response>(() => {});
+      return direct(input, init);
+    }) as typeof fetch;
+    const plant = new Cells(makeMemoryService([sup]), makeSecretStore(), "local", seaForgeBook("plant").port, now, direct);
+    const shop = new Cells(makeMemoryService([]), makeSecretStore(), "local", seaForgeBook("shop").port, now, shopSend);
+    routes.set("http://127.0.0.1:9401", plant);
+    const inv = (await plant.command("cell.invite", { institutionId: sup.institutionId, name: "Shop", url: "http://127.0.0.1:9401", workspaceId: "ws-1", limits: { open: 3, perDay: 10 }, expiresAt: new Date(clock + 86_400_000).toISOString() }, ctx())) as { code: string };
+    const { participant } = (await shop.command("cell.join", { code: inv.code, name: "Shop" }, ctx())) as { participant: string };
+    const shown = async () => ((await shop.command("cell.list", {}, ctx())) as { weMayAsk: { offer: unknown }[] }).weMayAsk[0]!.offer;
+
+    for (const failure of ["cut", "silent"] as const) {
+      wire = "open"; clock += 60_000;
+      expect(await shown()).toMatchObject({ institution: "Supplier", taking: true });
+      wire = failure;
+      // The offer is still young enough to be shown, but nothing is placed on the strength of it.
+      expect(await shown()).not.toBeNull();
+      expect(await shop.place("Supplier")).toBeUndefined();
+    }
+    // Heard once, then nothing answers and it grows old: it is not shown as an offer any more.
+    wire = "open"; clock += 60_000;
+    expect(await shown()).not.toBeNull();
+    wire = "silent"; clock += 5 * 60_000;
+    expect(await shown()).toBeNull();
+    expect(heard.filter((k) => k === "ask")).toEqual([]);
+  }, 20_000);
+
+  test("FED-9: work begun before an outage cannot go on past its decision's expiry, nor take a step nobody allowed", async () => {
+    let clock = BASE_TIME;
+    const now = () => clock;
+    const sup = makeInstitution("inst-sup", "Supplier", "supplier");
+    const svc = makeMemoryService([sup]), book = seaForgeBook("plant");
+    book.now = now;
+    const plant = new Cells(svc, makeSecretStore(), "local", book.port, now);
+    const peer = peerClient(now);
+    const expiresAt = new Date(clock + 3_600_000).toISOString();
+    await svc.write("local", cellsThread, { schema: 1, hosts: {}, guests: { g1: { id: "g1", name: "Shop", cellId: peer.cellId, publicKey: peer.publicKey, secretDigest: "", joinBy: expiresAt, institutionId: sup.institutionId, workspaceId: "ws-1", status: "active", limits: { open: 5, perDay: 10 }, opened: { day: "2026-12-27", count: 0 }, expiresAt } } }, 0);
+    const c = { caseId: "case-1", openedAt: new Date(BASE_TIME).toISOString(), text: "Fill", request: "sha256:r", institutionId: sup.institutionId, origin: { kind: "cell", id: peer.cellId, step: "req-1", chain: [], permission: "g1" } } as unknown as InstitutionCase;
+    const start: Record<string, unknown> = {}, answer: Record<string, unknown> = {};
+    expect(await plant.mayStep(c, sup, "look", start, "start")).toHaveProperty("allowed");
+    const earlier = await plant.mayStep(c, sup, "look", answer, "answer");
+    expect(earlier).toHaveProperty("allowed");
+
+    book.up = false;
+    // Nothing starts offline: not the begun step over again, and not a step no decision covers.
+    expect(await plant.mayStep(c, sup, "look", start, "start")).toHaveProperty("waiting");
+    expect(await plant.mayStep(c, sup, "settle", {}, "start")).toHaveProperty("waiting");
+    // What was decided before the outage holds while it is fresh, and no longer.
+    expect(await plant.mayStep(c, sup, "look", answer, "answer")).toEqual(earlier);
+    clock += 5 * 60_000 + 1;
+    expect(await plant.mayStep(c, sup, "look", answer, "answer")).toHaveProperty("waiting");
+    // Past the permission's expiry it is refused outright, authority reachable or not.
+    clock = Date.parse(expiresAt) + 1;
+    expect(await plant.mayStep(c, sup, "look", answer, "answer")).toMatchObject({ refused: expect.stringContaining("ran out") });
+    book.up = true;
+    expect(await plant.mayStep(c, sup, "settle", {}, "start")).toMatchObject({ refused: expect.stringContaining("ran out") });
+    expect(book.allowed("cell.work.step")).toHaveLength(2);
+    await plant.stop();
+  }, 20_000);
+});
