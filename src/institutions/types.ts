@@ -94,7 +94,8 @@ export interface InstitutionCase {
   /** What tries before this one used. A step that is done again starts from nothing; what it cost stays counted. */
   earlierTokens?: number;
   /** Why nothing new is started in it: what allowed it has run out, or asks for a person first. */
-  held?: { readonly why: "expired" | "ended" | "asks" | "payment"; readonly words: string; readonly at: string };
+  held?: { readonly why: "expired" | "ended" | "asks" | "payment"; readonly words: string; readonly at: string;
+    /** What it is to pay that was not counted when it started. Letting it go on allows this much and no more. */ readonly pays?: number };
   /** A person let this one case be finished all the same, bound to the exact hold/revision/expiry/termination it approved. */
   fresh?: { readonly by: string; readonly at: string; readonly for?: string };
   /** The version of the standing responsibility whose words it is worked by. */

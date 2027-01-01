@@ -69,13 +69,15 @@ test("an agreed change that waits to be tried again wakes the turn", async () =>
 
 test("what a case came to pay after it started counts once", async () => {
   const m = { paid: 5, episodes: [{ caseId: "case-1", paid: 5 }] };
-  const self = { mandate: async () => ({ record: m, version: 1 }), keep: async () => {}, ownerAllows: async (_t: string, _m: string, who: string) => { if (who !== "operator") throw new Error("not authorized"); } };
-  const root = { caseId: "case-1", origin: { kind: "mandate", id: "mandate-1" } }, child = { caseId: "case-2", facts: { payment: 3 } };
-  for (let n = 0; n < 2; n++) await call(StandingWork, "payLate", self, "local", root, { ...root, facts: { payment: 8 } }, "operator");
+  const self = { mandate: async () => ({ record: m, version: 1 }), keep: async () => {}, uncounted: (StandingWork.prototype as any).uncounted, ownerAllows: async (_t: string, _m: string, who: string) => { if (who !== "operator") throw new Error("not authorized"); } };
+  const root = { caseId: "case-1", origin: { kind: "mandate", id: "mandate-1" } }, child = { caseId: "case-2", facts: { payment: 3 }, held: { pays: 3 } };
+  for (let n = 0; n < 2; n++) await call(StandingWork, "payLate", self, "local", root, { ...root, facts: { payment: 8 }, held: { pays: 3 } }, "operator");
   for (let n = 0; n < 2; n++) await call(StandingWork, "payLate", self, "local", root, child, "operator");
   expect(m.paid).toBe(11);
   // Paying more than was allowed is the owner's to let through: nothing is counted on anyone else's word.
-  await expect(call(StandingWork, "payLate", self, "local", root, { caseId: "case-3", facts: { payment: 2 } }, "actor:hal") as Promise<unknown>).rejects.toThrow("not authorized");
+  await expect(call(StandingWork, "payLate", self, "local", root, { caseId: "case-3", facts: { payment: 2 }, held: { pays: 2 } }, "actor:hal") as Promise<unknown>).rejects.toThrow("not authorized");
+  // Nor is an amount that was not shown, whoever answers. So for a part of the work another team does.
+  for (const held of [undefined, { pays: 1 }]) await expect(call(StandingWork, "payLate", self, "local", root, { caseId: "case-3", facts: { payment: 2 }, held }, "operator") as Promise<unknown>).rejects.toThrow("has changed");
   expect(m.paid).toBe(11);
 });
 

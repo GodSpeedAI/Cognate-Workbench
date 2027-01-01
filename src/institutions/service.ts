@@ -833,6 +833,8 @@ export class InstitutionsService {
     }
     // Whoever was asked while it was allowed may finish. If nothing says they were, it is asked now whether it is allowed.
     const barred = !held && item.when !== null && !step.forced && !step.asked ? await this.standing.mayGo(ctx.tenant, c) : undefined;
+    // Looked at again first, so that whoever may allow it has that question before them.
+    if (barred) await this.advance(record, c, version, ctx);
     if (barred) throw new Error(`${barred.words}. Nothing was decided: this step begins when a person allows it`);
     if (held) {
       if (decision !== "do" && decision !== "skip") throw new Error('Say "do" or "skip" for this step');

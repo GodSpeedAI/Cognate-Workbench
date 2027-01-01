@@ -583,15 +583,16 @@ describe("who may let a duty go on, and what counts as settled", () => {
   });
 
   test("an answer to a step nobody is on record as having been asked for needs the duty's leave", async () => {
-    const { h, inst, id, one } = await scene([step("look", "Manager", { when: "grade = good", requires_person: true }), step("settle", "Gate", { kind: "settlement", after: ["look"] })], { expiresAt: new Date(BASE_TIME + DAY).toISOString() });
+    const { h, inst, id, one, answer } = await scene([step("look", "Manager", { when: "grade = good", requires_person: true }), step("settle", "Gate", { kind: "settlement", after: ["look"] })], { expiresAt: new Date(BASE_TIME + DAY).toISOString() });
     // The fact came in, and the case was saved before this step was looked at again.
     const at = await h.institutions.read<InstitutionCase>("local", caseThread(id));
     await h.institutions.write("local", caseThread(id), { ...at.record!, facts: { ...at.record!.facts, grade: "good" } }, at.version);
     const decide = async () => h.cmd("institution.decide", { institutionId: inst, caseId: id, interaction: "look", decision: "done", note: "Seen", expectedDigest: decisionDigest(await one(), "look") });
     h.now = BASE_TIME + 2 * DAY;
     await expect(decide()).rejects.toThrow("has run out");
-    expect((await one()).steps.look!.status).toBe("waiting");
-    h.now = BASE_TIME;
+    // The refusal leaves a question for whoever may allow it, and once they do the step is asked for and can be answered.
+    expect([(await one()).steps.look!.status, (await one()).held?.why]).toEqual(["pending", "expired"]);
+    await answer("authority", "finish");
     await decide();
     expect((await one()).steps.look!.status).toBe("done");
   });

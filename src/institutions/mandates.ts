@@ -575,14 +575,19 @@ export class StandingWork {
     await this.institutions.open(record, at, { caseId, facts, text: said, doneWhen: m.terms.doneWhen, evidence: m.terms.evidence, workspaceId: m.terms.workspaceId, origin: { kind: "mandate", id, chain: [id] }, duty: m.revision ?? 1, ...(m.terms.claims.length && fits ? { claims: m.terms.claims } : {}) }, asPerson(tenant, m.by));
     return caseId;
   }
-  /** What a case came to pay after it started counts against what its duty may pay, once, when a person lets it finish. */
+  /** What a case came to pay after it started, and that was not counted for its duty yet. */
+  private uncounted(m: Mandate, root: InstitutionCase, c: InstitutionCase): number {
+    const e = m.episodes.find((x) => x.caseId === root.caseId), own = c.caseId === root.caseId, pays = paymentOf(c.facts);
+    return !e || (!own && e.late?.includes(c.caseId)) ? 0 : Math.max(0, pays - (own ? e.paid ?? 0 : 0));
+  }
+  /** It counts against what its duty may pay, once, when a person who was shown the amount lets the case go on. */
   private async payLate(tenant: string, root: InstitutionCase, c: InstitutionCase, actorId: string): Promise<void> {
     if (root.origin?.kind !== "mandate" || !paymentOf(c.facts)) return;
-    const { record: m, version } = await this.mandate(tenant, root.origin.id), at = m.episodes.findIndex((e) => e.caseId === root.caseId), e = m.episodes[at];
-    if (!e) return;
-    const own = c.caseId === root.caseId, more = paymentOf(c.facts) - (own ? e.paid ?? 0 : 0);
-    if (more <= 0 || (!own && e.late?.includes(c.caseId))) return;
+    const { record: m, version } = await this.mandate(tenant, root.origin.id), more = this.uncounted(m, root, c);
+    if (!more) return;
+    if (c.held?.pays !== more) throw new Error("What this asks has changed since it was shown to you. Look again; nothing was allowed");
     await this.ownerAllows(tenant, m.mandateId, actorId);
+    const at = m.episodes.findIndex((e) => e.caseId === root.caseId), e = m.episodes[at]!, own = c.caseId === root.caseId;
     m.episodes[at] = { ...e, paid: (e.paid ?? 0) + more, ...(own ? {} : { late: [...(e.late ?? []), c.caseId] }) };
     m.paid = (m.paid ?? 0) + more;
     await this.keep(tenant, m, version);
@@ -968,10 +973,10 @@ export class StandingWork {
       : m.terms.intervene && compare(parseCondition(m.terms.intervene)!, factsOf(c)) === true ? held("asks", `You asked to be asked when ${m.terms.intervene}`) : undefined;
     if (first && !(await this.fresh(tenant, c, holdKey(first.why, m, c)))) {
       // Going on counts what it came to pay since (`payLate`), so whoever is asked is told of it here.
-      const root = (await this.root(tenant, c))?.record ?? c, e = m.episodes.find((x) => x.caseId === root.caseId), more = root.caseId === c.caseId ? pays - (e?.paid ?? 0) : e?.late?.includes(c.caseId) ? 0 : pays;
-      return e && more > 0 ? { ...first, words: `${first.words}. It is also to pay ${more} that was not counted when it started, and finishing it allows that` } : first;
+      return withPayment(first, this.uncounted(m, (await this.root(tenant, c))?.record ?? c, c));
     }
-    const late = c.origin!.kind === "mandate" && pays > (m.episodes.find((e) => e.caseId === c.caseId)?.paid ?? 0) ? held("payment", `It is to pay ${pays}, and that was not counted when it started`) : undefined;
+    const more = c.origin!.kind === "mandate" ? this.uncounted(m, c, c) : 0;
+    const late = more ? { ...held("payment", `It is to pay ${pays}, and that was not counted when it started`), pays: more } : undefined;
     return late && !(await this.fresh(tenant, c, holdKey(late.why, m, c))) ? late : undefined;
   }
   /** What the next piece of work for a case goes by, or why none may be given out. Undefined: no duty stands behind it. */
@@ -1379,14 +1384,15 @@ export class StandingWork {
         return { caseId: c.caseId, status: c.status };
       }
       // The whole piece of work may be finished: the case that asked for this one too, bound to this exact hold/revision/expiry/termination.
-      // What they were shown is what they allow. A hold that says something else by now is shown again first.
-      const says = await this.mayGo(ctx.tenant, structuredClone(c));
-      if (says && c.held && (says.why !== c.held.why || says.words !== c.held.words)) {
+      const root = await this.root(ctx.tenant, c), all = root?.record ?? c;
+      // What they were shown is what they allow. A hold that says something else by now, or nothing of a payment, is shown again first.
+      const duty = all.origin?.kind === "mandate" ? (await this.mandate(ctx.tenant, all.origin.id)).record : undefined;
+      const says = (await this.mayGo(ctx.tenant, structuredClone(c))) ?? withPayment(c.held!, duty ? this.uncounted(duty, all, c) : 0);
+      if (says.why !== c.held!.why || says.words !== c.held!.words || says.pays !== c.held!.pays) {
         c.held = says; c.reason = says.words;
         await this.institutions.write(ctx.tenant, caseThread(c.caseId), c, got.version);
         throw new Error("What this asks has changed since it was shown to you. Look again; nothing was allowed");
       }
-      const root = await this.root(ctx.tenant, c), all = root?.record ?? c;
       // Going on after the duty ran out, ended or reached what it may pay is allowing it more: its owner's to do.
       if (all.origin?.kind === "mandate" && c.held && c.held.why !== "asks") await this.ownerAllows(ctx.tenant, all.origin.id, ctx.actor.id);
       await this.payLate(ctx.tenant, all, c, ctx.actor.id);
@@ -1451,6 +1457,9 @@ export class StandingWork {
 const resourceScope = (resource: string): string => `resource:${resource.trim().toLowerCase()}`;
 const mandateIdOfCase = (c: InstitutionCase): string | undefined => c.origin?.kind === "mandate" ? c.origin.id : c.origin?.kind === "institution" ? c.origin.chain.findLast((x) => x.startsWith("mandate-")) : undefined;
 /** Fingerprint of the exact hold reason and mandate state so an earlier fresh approval never silently bypasses a later expiry, termination, revision, intervention rule or higher payment. */
+/** A hold that says what letting the case go on would pay as well. Nothing more to pay: the hold as it is. */
+const withPayment = (held: NonNullable<InstitutionCase["held"]>, more: number): NonNullable<InstitutionCase["held"]> => (!more || held.pays === more ? held
+  : { ...held, pays: more, words: held.why === "payment" ? held.words : `${held.words.split(". It is also to pay ")[0]}. It is also to pay ${more} that was not counted when it started, and finishing it allows that` });
 export function holdKey(why: NonNullable<InstitutionCase["held"]>["why"], m: Pick<Mandate, "revision" | "status" | "expiresAt" | "endedAt" | "terms">, c: Pick<InstitutionCase, "facts">): string {
   return sha256({ why, revision: m.revision ?? 1, status: m.status, expiresAt: m.expiresAt, endedAt: m.endedAt ?? null, intervene: m.terms.intervene ?? null, paid: why === "payment" ? paymentOf(c.facts) : null });
 }
