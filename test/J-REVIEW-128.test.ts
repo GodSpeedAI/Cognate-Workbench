@@ -88,7 +88,7 @@ test("a case is not moved past work it has done, nor past a yes it was given", a
   await move();
 });
 
-const held = (patch: string): Held => ({ repo: "a/b", number: 1, author: "github-actions[bot]", from: "a/b", branch: "release-please--x", sha: "1", newest: "1", runs: [1], link: "", files: [{ filename: "package.json", status: "modified", patch }] });
+const held = (patch: string): Held => ({ repo: "a/b", number: 1, author: "github-actions[bot]", from: "a/b", branch: "release-please--x", sha: "1", newest: "1", runs: [1], link: "", files: [{ filename: "package.json", status: "modified", patch }, { filename: ".release-please-manifest.json", status: "modified", patch: '-  ".": "1.2.3"\n+  ".": "1.3.0"' }] });
 
 test("a release is familiar only where a version is the whole of what changed", () => {
   expect(strange(held('-  "version": "1.2.3",\n+  "version": "1.3.0",'))).toBeNull();
