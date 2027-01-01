@@ -818,13 +818,32 @@ async function writeExact(provider: ExecutionWorldProvider, directory: string, p
 
 export interface Discarded { readonly ref: string; readonly paths: readonly string[]; readonly notes?: readonly string[] }
 
+/** Files taken out of the index (`git rm --cached`) that are still on disk, often ignored ones
+ *  that hold secrets. Git no longer tracks what is in them, so they are neither copied nor written. */
+async function stillThere(provider: ExecutionWorldProvider, directory: string, entries: readonly Entry[]): Promise<ReadonlySet<string>> {
+  const removed = entries.flatMap(entry => entry.xy.startsWith("D") ? [entry.path] : entry.xy.startsWith("R") && entry.orig ? [entry.orig] : []);
+  const there = await statMany(provider, directory, removed);
+  return new Set(removed.filter((_, index) => there[index] !== undefined && there[index]!.kind !== "directory"));
+}
+
+const touches = (paths: ReadonlySet<string>) => (entry: { readonly path: string; readonly orig?: string }) =>
+  paths.has(entry.path) || (entry.orig !== undefined && paths.has(entry.orig));
+
+/** The paths of changes that a copy and a rewind must leave alone. */
+export async function gitLeftAlone(provider: ExecutionWorldProvider, directory: string): Promise<readonly string[]> {
+  return [...await stillThere(provider, directory, (await scan(await repository(provider, directory))).entries)].sort();
+}
+
 /** Save every change as it is now, under a ref that `gitRestore` takes back, and change nothing.
- *  No ref when there is nothing to save. */
+ *  Files removed from the index are not saved. No ref when there is nothing to save. */
 export async function gitSave(provider: ExecutionWorldProvider, directory: string): Promise<{ readonly head: string; readonly ref?: string }> {
   const repo = await repository(provider, directory);
   if (!repo.born) throw new Error("no copy can be kept before the first commit");
   const head = mustGit(await repo.git(["rev-parse", "HEAD"]), "reading the repository").stdout.trim();
-  const { entries, truncated } = await scan(repo);
+  const scanned = await scan(repo);
+  const { truncated } = scanned;
+  const left = touches(await stillThere(provider, directory, scanned.entries));
+  const entries = scanned.entries.filter(entry => !left(entry));
   if (truncated || entries.some(entry => entry.folder || entry.state === "conflicted")) throw new Error("these changes cannot be copied: there are conflicts, a nested repository or too many files");
   if (!entries.length) return { head };
   const staged = await observe(provider, directory, repo, entries);

@@ -105,6 +105,78 @@ describe("rewinding files", () => {
   });
 });
 
+describe("rewinding files, what it must not lose", () => {
+  test("a file removed from the index and ignored is neither copied nor overwritten", async () => {
+    const dir = await repo();
+    await writeFile(join(dir, ".env"), "placeholder\n");
+    await gitIn(dir, ["add", "--force", ".env"]);
+    await gitIn(dir, ["commit", "-m", "Env"]);
+    await gitIn(dir, ["rm", "--cached", "--quiet", ".env"]);
+    await writeFile(join(dir, ".gitignore"), "secret\n.env\n");
+    await writeFile(join(dir, ".env"), "API_KEY=hunter2\n");
+    await checkpointFiles(world, dir, "run-1");
+    const blob = (await gitIn(dir, ["hash-object", "--", ".env"])).trim();
+    await expect(gitIn(dir, ["cat-file", "-e", blob])).rejects.toThrow();
+
+    await writeFile(join(dir, ".env"), "API_KEY=newer\n");
+    await writeFile(join(dir, "a.txt"), "the agent's\n");
+    await rewindFiles(world, dir, "run-1");
+    expect(await read(dir, "a.txt")).toBe("one\n");
+    expect(await read(dir, ".env")).toBe("API_KEY=newer\n");
+  });
+
+  test("a file removed from the index since the message fails the rewind, changing nothing", async () => {
+    const dir = await repo();
+    await checkpointFiles(world, dir, "run-1");
+    await gitIn(dir, ["rm", "--cached", "--quiet", "b.txt"]);
+    await writeFile(join(dir, "b.txt"), "changed\n");
+    await writeFile(join(dir, "a.txt"), "changed too\n");
+    await expect(rewindFiles(world, dir, "run-1")).rejects.toThrow(/b\.txt/);
+    expect(await read(dir, "a.txt")).toBe("changed too\n");
+    expect(await read(dir, "b.txt")).toBe("changed\n");
+  });
+
+  test("undo asks again before it discards work done after the rewind, and can itself be undone", async () => {
+    const dir = await repo();
+    await checkpointFiles(world, dir, "run-1");
+    await writeFile(join(dir, "a.txt"), "the agent's\n");
+    const { undo } = await rewindFiles(world, dir, "run-1");
+    await writeFile(join(dir, "later.txt"), "saved after the rewind\n");
+
+    expect(await rewindTo(world, dir, undo!)).toEqual({ confirm: true });
+    expect(await read(dir, "later.txt")).toBe("saved after the rewind\n");
+    expect(await read(dir, "a.txt")).toBe("one\n");
+
+    const { undo: back } = await rewindTo(world, dir, undo!, true);
+    expect(await read(dir, "a.txt")).toBe("the agent's\n");
+    expect(existsSync(join(dir, "later.txt"))).toBe(false);
+    await rewindTo(world, dir, back!);
+    expect(await read(dir, "later.txt")).toBe("saved after the rewind\n");
+  });
+
+  /** A world in which `write` happens just before Git or the restore script writes `path`. */
+  const racing = (path: string, during: string, write: () => Promise<void>): typeof world => ({
+    ...world,
+    process: {
+      ...world.process,
+      exec: async (spec, options) => {
+        if (during === "restoring the copy" ? spec.argv[0] === "bash" && spec.argv[5] === path : spec.argv.includes("checkout-index") && spec.argv.includes(path)) await write();
+        return world.process.exec(spec, options);
+      },
+    },
+  });
+
+  test.each(["restoring the copy", "going back to the last commit"])("a file written again while %s is reported as a failure", async (when) => {
+    const dir = await repo();
+    if (when === "restoring the copy") await writeFile(join(dir, "a.txt"), "at the message\n");
+    await checkpointFiles(world, dir, "run-1");
+    await writeFile(join(dir, "a.txt"), "the agent's\n");
+    const other = racing("a.txt", when, () => writeFile(join(dir, "a.txt"), "someone else's\n", { flag: "wx" }).catch(() => undefined));
+    await expect(rewindFiles(other, dir, "run-1")).rejects.toThrow(/incomplete.*a\.txt.*refs\/workbench\/discarded\//s);
+    expect(await read(dir, "a.txt")).toBe("someone else's\n");
+  });
+});
+
 describe("J-WS-files-rewind", () => {
   test("a turn keeps a copy of the files, and the person rewinds to it and back", async () => {
     await withTempHome(async (home) => {

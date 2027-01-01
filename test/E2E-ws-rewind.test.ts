@@ -46,7 +46,13 @@ describe("E2E rewind files and delete a conversation", () => {
         await page.getByRole("dialog").getByRole("button", { name: "Rewind files", exact: true }).click();
         await page.getByText("Files rewound").waitFor();
         expect(await greeting()).toBe("hello\n");
+        // Work saved since the rewind is not discarded without asking again.
+        const later = join(repo, "later.txt");
+        await writeFile(later, "later\n");
         await page.getByRole("button", { name: "Undo", exact: true }).click();
+        await page.getByRole("button", { name: "Undo anyway", exact: true }).waitFor();
+        expect(await readFile(later, "utf8")).toBe("later\n");
+        await page.getByRole("button", { name: "Undo anyway", exact: true }).click();
         await waitUntil("the rewind is undone", async () => (await greeting()) === "goodbye\n" || undefined);
 
         await page.getByRole("button", { name: /^Session actions for .*say hello/ }).click({ force: true });

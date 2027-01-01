@@ -1,12 +1,25 @@
 // Putting the files back as they were when a message was sent. A copy is taken at the start of each
 // turn; going back discards what is there now and restores the copy, both by the acts the Changes tab
-// already uses, so nothing is destroyed: what was there is itself a point to go back to.
+// already uses, so nothing is destroyed: what was there is itself a point to go back to. Ignored
+// files and files removed from the index are never copied or written.
 import type { ExecutionWorldProvider } from "@godspeedai/cognate-execution";
+import { createHash } from "node:crypto";
 import { mustGit, runGit } from "./gitOps.ts";
-import { gitDiscard, gitRestore, gitSave, gitStatus } from "./gitReview.ts";
+import { gitDiscard, gitLeftAlone, gitRestore, gitSave, gitStatus } from "./gitReview.ts";
 
 /** The files at one moment: the commit that was checked out and, if any were changed, their saved copy. */
-export interface FilesPoint { readonly directory: string; readonly head: string; readonly ref?: string }
+export interface FilesPoint {
+  readonly directory: string;
+  readonly head: string;
+  readonly ref?: string;
+  /** Files removed from the index then, which the copy therefore does not hold. */
+  readonly left?: readonly string[];
+  /** On a way back: the changes as the rewind left them, to tell whether work was done since. */
+  readonly after?: string;
+}
+
+/** Done, with the way back; or nothing changed, because going there would discard later work. */
+export type Rewound = { readonly undo: FilesPoint; readonly confirm?: undefined } | { readonly confirm: true; readonly undo?: undefined };
 
 const CHECKPOINTS = "refs/workbench/checkpoints/";
 const IDENTITY = ["-c", "user.name=Workbench", "-c", "user.email=workbench@localhost", "-c", "commit.gpgsign=false"];
@@ -30,7 +43,8 @@ export async function checkpointFiles(world: ExecutionWorldProvider, directory: 
   const provider = quietly(world);
   const ref = name(id);
   if ((await runGit(provider, directory, ["rev-parse", "--verify", "--quiet", ref])).ok) return;
-  const point: FilesPoint = { directory, ...(await gitSave(provider, directory)) };
+  const left = await gitLeftAlone(provider, directory);
+  const point: FilesPoint = { directory, ...(await gitSave(provider, directory)), ...(left.length ? { left } : {}) };
   const commit = mustGit(await runGit(provider, directory, [...IDENTITY, "commit-tree", `${point.head}^{tree}`, "-p", point.head, "-m", JSON.stringify(point)]), "keeping a copy of the files").stdout.trim();
   mustGit(await runGit(provider, directory, ["update-ref", ref, commit, ""]), "keeping a copy of the files");
 }
@@ -39,27 +53,54 @@ export async function checkpointFiles(world: ExecutionWorldProvider, directory: 
 export async function rewindFiles(provider: ExecutionWorldProvider, directory: string, id: string): Promise<{ readonly undo: FilesPoint }> {
   const kept = await runGit(provider, directory, ["log", "-1", "--format=%B", name(id), "--"]);
   if (!kept.ok) throw new Error("No copy of the files was kept for that message.");
-  return rewindTo(provider, directory, JSON.parse(kept.stdout) as FilesPoint);
+  // A message's copy has no `after`, so it never asks: the person confirmed the rewind itself.
+  return await rewindTo(provider, directory, JSON.parse(kept.stdout) as FilesPoint) as { readonly undo: FilesPoint };
 }
 
-/** Go to `point`, and say how to get back. Refused, changing nothing, once the checked-out commit differs. */
-export async function rewindTo(provider: ExecutionWorldProvider, directory: string, point: FilesPoint): Promise<{ readonly undo: FilesPoint }> {
+/** The changes a rewind may discard, and a digest of them. */
+async function changes(provider: ExecutionWorldProvider, directory: string) {
+  const status = await gitStatus(provider, directory);
+  if (!status.repository) throw new Error(status.reason);
+  if (status.truncated) throw new Error("There are too many changed files to rewind.");
+  const left = await gitLeftAlone(provider, directory);
+  const files = status.files.filter(file => !left.includes(file.path) && !(file.orig && left.includes(file.orig)));
+  const digest = createHash("sha256").update(JSON.stringify(files.map(file => [file.path, file.fingerprint]))).digest("hex");
+  return { files, left, digest };
+}
+
+/** Go to `point`, and say how to get back. Refused, changing nothing, once the checked-out commit
+ *  differs. A way back asks first (`confirmed`) when the files changed after it was given. */
+export async function rewindTo(provider: ExecutionWorldProvider, directory: string, point: FilesPoint, confirmed = false): Promise<Rewound> {
   if (point.directory !== directory) throw new Error("That copy is of another folder, so nothing was changed.");
   const head = mustGit(await runGit(provider, directory, ["rev-parse", "HEAD"]), "reading the repository").stdout.trim();
   if (head !== point.head) throw new Error("A commit was made or the branch changed since then, so the files were left as they are.");
   if (point.ref && !(await runGit(provider, directory, ["rev-parse", "--verify", "--quiet", `${point.ref}^{commit}`])).ok) throw new Error("No copy of the files was kept for that moment.");
-  const status = await gitStatus(provider, directory);
-  if (!status.repository) throw new Error(status.reason);
-  if (status.truncated) throw new Error("There are too many changed files to rewind.");
-  const ref = status.files.length ? (await gitDiscard(provider, directory, status.files.map(file => ({ path: file.path, fingerprint: file.fingerprint })))).ref : undefined;
-  const undo: FilesPoint = { directory, head, ...(ref ? { ref } : {}) };
+  const now = await changes(provider, directory);
+  const removed = now.left.filter(path => !point.left?.includes(path));
+  if (removed.length) throw new Error(`${removed.join(", ")}: removed from Git's index since then, so it cannot be put back. Nothing was changed.`);
+  if (point.after !== undefined && point.after !== now.digest && !confirmed) return { confirm: true };
+  const discarded = now.files.length ? await gitDiscard(provider, directory, now.files.map(file => ({ path: file.path, fingerprint: file.fingerprint }))) : undefined;
+  const ref = discarded?.ref;
+  const saved = ref ? ` What was there before is saved as ${ref}.` : "";
+  // A file Git or the restore left as it was is a failed rewind, not a note.
+  const incomplete = (notes: readonly string[]) => new Error(`The rewind is incomplete: ${notes.join(" ")}${saved}`);
+  if (discarded?.notes?.length) throw incomplete(discarded.notes);
   if (point.ref) {
+    let notes: readonly string[] | undefined;
     try {
-      await gitRestore(provider, directory, point.ref);
+      notes = (await gitRestore(provider, directory, point.ref)).notes;
     } catch (error) {
-      if (ref) await gitRestore(provider, directory, ref);
+      let back: readonly string[] = [];
+      try {
+        if (ref) back = (await gitRestore(provider, directory, ref)).notes ?? [];
+      } catch (again) {
+        back = [(again as Error).message];
+      }
+      if (back.length) throw incomplete([(error as Error).message, ...back]);
       throw error;
     }
+    if (notes?.length) throw incomplete(notes);
   }
-  return { undo };
+  const { digest } = await changes(provider, directory);
+  return { undo: { directory, head, ...(ref ? { ref } : {}), ...(now.left.length ? { left: now.left } : {}), after: digest } };
 }

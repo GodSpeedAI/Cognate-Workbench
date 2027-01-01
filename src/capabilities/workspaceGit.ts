@@ -56,6 +56,8 @@ interface Input {
   readonly undo?: unknown;
   /** A message's id (the files as they were then), or the point a rewind gave as its way back. */
   readonly rewind?: unknown;
+  /** The person agreed to discard what was done since that way back was given. */
+  readonly confirmed?: unknown;
   readonly title?: unknown;
   readonly body?: unknown;
   readonly draft?: unknown;
@@ -240,7 +242,7 @@ export function workspaceGitComponent(options: {
     "workspace.git.discard": async (input) => {
       const at = await locate(input);
       return serially(at.directory, async () => {
-        if (input.rewind !== undefined) return rewind(at, input.workspaceId as string, input.rewind);
+        if (input.rewind !== undefined) return rewind(at, input.workspaceId as string, input.rewind, input.confirmed === true);
         return input.undo !== undefined ? gitRestore(at.provider, at.directory, input.undo) : gitDiscard(at.provider, at.directory, input.files);
       });
     },
@@ -255,16 +257,23 @@ export function workspaceGitComponent(options: {
   };
 
   /** To a message's copy, or to the point an earlier rewind gave as its way back. */
-  const rewind = async (at: Location, workspaceId: string, to: unknown) => {
+  const rewind = async (at: Location, workspaceId: string, to: unknown, confirmed: boolean) => {
     const working = (await rows("sessions")).some(row => {
       const session = row.value as { readonly workspaceId?: string; readonly lastStatus?: string };
       return session.workspaceId === workspaceId && (session.lastStatus === "running" || session.lastStatus === "waiting");
     });
     if (working) throw new Error("A conversation in this workspace is still working: wait for it or stop it, then rewind.");
     if (typeof to === "string") return rewindFiles(at.provider, at.directory, to);
-    const point = to as { readonly directory?: unknown; readonly head?: unknown; readonly ref?: unknown } | null;
-    if (typeof point?.directory !== "string" || typeof point.head !== "string" || (point.ref !== undefined && typeof point.ref !== "string")) throw new Error("that is not a point to rewind to");
-    return rewindTo(at.provider, at.directory, { directory: point.directory, head: point.head, ...(point.ref !== undefined ? { ref: point.ref } : {}) });
+    const point = to as { readonly directory?: unknown; readonly head?: unknown; readonly ref?: unknown; readonly left?: unknown; readonly after?: unknown } | null;
+    if (typeof point?.directory !== "string" || typeof point.head !== "string" || (point.ref !== undefined && typeof point.ref !== "string")
+      || (point.left !== undefined && !(Array.isArray(point.left) && point.left.every(path => typeof path === "string"))) || typeof point.after !== "string") throw new Error("that is not a point to rewind to");
+    return rewindTo(at.provider, at.directory, {
+      directory: point.directory,
+      head: point.head,
+      after: point.after,
+      ...(point.ref !== undefined ? { ref: point.ref } : {}),
+      ...(point.left !== undefined ? { left: point.left as readonly string[] } : {}),
+    }, confirmed);
   };
 
   /** Taken as a turn starts. A folder Git may not run in on its own gets none, and rewinding says so. */

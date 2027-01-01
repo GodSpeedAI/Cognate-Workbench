@@ -3355,13 +3355,25 @@ function RewindFilesDialog({
   const [busy, setBusy] = useState(false);
   const dialogRef = useRef<HTMLDivElement>(null);
   useModalFocus(dialogRef, onClose);
-  const rewind = (to: unknown) =>
-    client.invoke("workspace.git.discard", { workspaceId: target.workspaceId, ...(target.taskId ? { taskId: target.taskId } : {}), rewind: to } as never) as unknown as Promise<{ readonly undo: unknown }>;
+  const rewind = (to: unknown, confirmed = false) =>
+    client.invoke("workspace.git.discard", { workspaceId: target.workspaceId, ...(target.taskId ? { taskId: target.taskId } : {}), rewind: to, ...(confirmed ? { confirmed } : {}) } as never) as unknown as Promise<{ readonly undo?: unknown; readonly confirm?: boolean }>;
+  // Every rewind, an undo included, offers its own way back.
+  const offerBack = (message: string, point: unknown) =>
+    toast.show(message, { action: { label: "Undo", onAction: () => void goBack(point) } });
+  const goBack = async (point: unknown, confirmed = false): Promise<void> => {
+    try {
+      const { undo, confirm } = await rewind(point, confirmed);
+      if (confirm) toast.show("Files changed since then. Undoing discards that work (a copy is kept).", { action: { label: "Undo anyway", onAction: () => void goBack(point, true) } });
+      else offerBack("Rewind undone", undo);
+    } catch (err) {
+      toast.show(`Could not undo: ${capabilityErrorMessage(err)}`);
+    }
+  };
   const confirm = async () => {
     setBusy(true);
     try {
       const { undo } = await rewind(target.runId);
-      toast.show("Files rewound", { action: { label: "Undo", onAction: () => void rewind(undo).catch((e) => toast.show(`Could not undo: ${capabilityErrorMessage(e)}`)) } });
+      offerBack("Files rewound", undo);
       onClose();
     } catch (err) {
       setBusy(false);
@@ -3373,7 +3385,7 @@ function RewindFilesDialog({
       <div className="modal workspace-dialog" role="dialog" aria-modal="true" aria-labelledby="rewind-files-heading" tabIndex={-1} ref={dialogRef}>
         <DialogHeader title="Rewind files to this message?" titleId="rewind-files-heading" closeLabel="rewind files" onClose={onClose} />
         <p className="dialog-copy">
-          Every uncommitted change in this folder goes back to how it was when you sent the message, including your own and other conversations’ changes since then. What is there now is saved first, so you can undo. The conversation itself stays; ignored files are not touched.
+          Every uncommitted change in this folder goes back to how it was when you sent the message, including your own and other conversations’ changes since then. What is there now is saved first, so you can undo. The conversation itself stays; ignored files and files removed from Git’s index are not touched.
         </p>
         {error && <p role="alert" className="form-error">{error}</p>}
         <div className="modal-actions">
