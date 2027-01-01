@@ -768,6 +768,8 @@ describe("FED deterministic (service-free)", () => {
 
     // Authorized caller sees offer and places work.
     const listed = (await shop.command("cell.list", {}, ctx())) as { weMayAsk: { participant: string; offer: Record<string, unknown> | null }[] };
+    // TWIN-3: every entry of another machine says what standing it has.
+    expect([...listed.weMayAsk, ...(listed as unknown as { mayAskUs: { standing: string }[] }).mayAskUs].map((x) => (x as unknown as { standing: string }).standing)).toEqual(listed.weMayAsk.map(() => "declared").concat((listed as unknown as { mayAskUs: unknown[] }).mayAskUs.map(() => "declared")));
     expect(listed.weMayAsk[0]!.offer).toMatchObject({ institution: "Supplier", open: 3, taking: true, free: [{ resource: "van", needs: 1, free: 2 }] });
     expect(await shop.place("Supplier")).toBe(listed.weMayAsk[0]!.participant);
 

@@ -75,7 +75,7 @@ export function ArrangementView({ team, state, busy, onSave, onObserve, onCheck,
         <div className="arr-templates"><button type="button" aria-pressed={draft === null} onClick={() => set(null)}><b>The lead chooses</b><span>The lead decides who does what, as it goes.</span></button>{TEMPLATES.map((t) => <button key={t.id} type="button" disabled={specialists.length < t.needs} title={specialists.length < t.needs ? `Needs ${t.needs} Specialists` : undefined} onClick={() => { set(t.make(specialists)); setPicked(undefined); }}><b>{t.name}</b><span>{specialists.length < t.needs ? `Needs ${t.needs} Specialists.` : t.why}</span></button>)}</div>
       )}
       <div className="arr-canvas">
-        <button type="button" className={`arr-expert is-lead${picked === LEAD ? " is-picked" : ""}`} aria-pressed={picked === LEAD} onClick={() => setPicked(picked === LEAD ? undefined : LEAD)}><b>{lead ? name(lead) : "No lead yet"}</b><span>Takes the objective, gives out the work, answers you</span><small>{live && !editing ? <><i className={`tj-dot is-${DOT[live.status]}`} aria-hidden="true" />{live.settlement ? (live.settlement.decision === "accepted" ? "Accepted" : "Sent back") : STATUS[live.status]}</> : "Lead"}</small></button>
+        <button type="button" className={`arr-expert is-lead${picked === LEAD ? " is-picked" : ""}`} aria-pressed={picked === LEAD} onClick={() => setPicked(picked === LEAD ? undefined : LEAD)}><b>{lead ? name(lead) : "No lead yet"}</b><span>Takes the objective, gives out the work, answers you</span><small>{live && !editing ? <><i className={`tj-dot is-${DOT[live.status]}`} aria-hidden="true" />{live.humanDecision ? (live.humanDecision.decision === "accepted" ? "Accepted" : "Sent back") : STATUS[live.status]}</> : "Lead"}</small></button>
         <span className="arr-join" aria-hidden="true"><svg viewBox="0 0 28 12"><path d="M0 6h26M21 1l5 5-5 5" /></svg></span>
         {draw(shown, 0)}
       </div>
@@ -126,13 +126,13 @@ function PartEditor({ part, whole, specialists, name, set, pick }: { readonly pa
 export function ExpertRecord({ expert, state, onObserve }: { readonly expert: Expert; readonly state: ExpertState; readonly onObserve: (trajectoryId: string) => void }) {
   const mine = Object.values(state.assignments).filter((a) => a.expertId === expert.id), root = (a: Assignment): Assignment => { let x = a; for (let n = 0; x.parentId && state.assignments[x.parentId] && n < 6; n++) x = state.assignments[x.parentId]!; return x; };
   const looks = Object.values(state.assignments).filter((a) => a.verdict && a.reviews && state.assignments[a.reviews]?.expertId === expert.id), held = looks.filter((a) => a.verdict === "holds").length;
-  const work = [...new Map(mine.map((a) => [root(a).id, root(a)])).values()].reverse(), accepted = work.filter((a) => a.settlement?.decision === "accepted").length, failed = mine.filter((a) => a.status === "failed" || a.handoff?.disposition === "failed").length;
+  const work = [...new Map(mine.map((a) => [root(a).id, root(a)])).values()].reverse(), accepted = work.filter((a) => a.humanDecision?.decision === "accepted").length, failed = mine.filter((a) => a.status === "failed" || a.handoff?.disposition === "failed").length;
   return (
     <section className="arr-record" aria-label="Work so far">
       <h3>Work so far</h3>
       {mine.length === 0 ? <p className="experts-empty">No work yet, so nothing is known about how well this Expert does.</p> : <>
         <p>{[`${mine.length} ${mine.length === 1 ? "assignment" : "assignments"}`, `${accepted} ${accepted === 1 ? "objective" : "objectives"} accepted by you`, failed ? `${failed} failed` : "", looks.length ? `Checked by others ${looks.length} ${looks.length === 1 ? "time" : "times"}: held ${held}, did not hold ${looks.length - held}` : "Never checked by another Expert"].filter(Boolean).join(". ")}.</p>
-        <ul>{work.slice(0, 8).map((a) => <li key={a.id}><button type="button" onClick={() => onObserve(`assignment:${a.id}`)}><i className={`tj-dot is-${DOT[a.status]}`} aria-hidden="true" /><span>{a.purpose.replace(/\s+/g, " ").slice(0, 110)}</span><small>{a.settlement?.decision === "accepted" ? "Accepted" : STATUS[a.status]}</small></button></li>)}</ul>
+        <ul>{work.slice(0, 8).map((a) => <li key={a.id}><button type="button" onClick={() => onObserve(`assignment:${a.id}`)}><i className={`tj-dot is-${DOT[a.status]}`} aria-hidden="true" /><span>{a.purpose.replace(/\s+/g, " ").slice(0, 110)}</span><small>{a.humanDecision?.decision === "accepted" ? "Accepted" : STATUS[a.status]}</small></button></li>)}</ul>
       </>}
     </section>
   );

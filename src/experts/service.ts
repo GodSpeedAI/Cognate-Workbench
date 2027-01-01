@@ -403,7 +403,7 @@ export class ExpertsService {
     };
     const a: Assignment = {id:input.id,expertId:e.id,conversationId:conversation.id,teamId:t?.id ?? null,parentId:parent?.id ?? null,parentAttempt:parent?.attempt ?? null,
       purpose:input.purpose,acceptance:input.acceptance,depth,attempt:1,status:"queued",workspaceId:conversation.workspaceId,mode:input.mode,
-      authorityTools:input.authorityTools,taskId,reviews:input.reviews ?? null,execution,runId:null,handoff:null,reconciled:false,review:null,settlement:null,effects:{}};
+      authorityTools:input.authorityTools,taskId,reviews:input.reviews ?? null,execution,runId:null,handoff:null,reconciled:false,review:null,humanDecision:null,effects:{}};
     state.assignments[a.id]=a;conversation.assignmentIds.push(a.id); return a;
   }
   /** How long a handed-over step is waited for before its sender is told it has arrived and is still being admitted. */
@@ -916,7 +916,7 @@ export class ExpertsService {
           if(a.runId)a.follows=a.runId;
           // A retry runs the definition frozen for the step; refused when that is not the one the person was shown.
           if(input.expectedDefinition!==undefined && input.expectedDefinition!==frozenDefinition(a).digest)throw new Error(DEFINITION_CHANGED);
-          a.attempt++;a.status="queued";a.runId=null;a.handoff=null;a.reconciled=false;a.review=null;a.settlement=null;
+          a.attempt++;a.status="queued";a.runId=null;a.handoff=null;a.reconciled=false;a.review=null;a.humanDecision=null;
           // The attempt this request made, so its sender can tell its own run from a later one.
           return {assignmentId:a.id,attempt:a.attempt};
         }
@@ -931,7 +931,7 @@ export class ExpertsService {
           const a=state.assignments[text(input.assignmentId,"assignmentId",200)];if(!a?.handoff || isUnfinished(a))throw new Error("Cannot settle unfinished work");
           if(!["accepted","revision"].includes(String(input.decision)))throw new Error("Unknown human decision");
           if(input.decision==="accepted" && (!a.review || a.review.verdict!=="accept" || a.handoff.disposition!=="result" || standing(state,a).some(child=>isUnfinished(child)||child.status==="failed"||child.status==="cancelled"||child.handoff?.failures.length||child.handoff?.uncertainties.length||Object.values(child.effects ?? {}).some(effect=>["UNKNOWN_RECONCILIATION_REQUIRED","DISPATCHING"].includes(effect.state)))))throw new Error("Acceptance requires reviewed evidence without unresolved failures or uncertainties");
-          a.settlement={decision:input.decision as "accepted"|"revision",by:ctx.actor.id,rationale:text(input.rationale,"rationale")};if(input.decision==="accepted")a.status="completed";return {ok:true};
+          a.humanDecision={decision:input.decision as "accepted"|"revision",by:ctx.actor.id,rationale:text(input.rationale,"rationale")};if(input.decision==="accepted")a.status="completed";return {ok:true};
         }
         case "expert.memory.write": {
           const eId=invoking?.expertId ?? expert(state,input.expertId).id;

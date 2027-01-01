@@ -55,7 +55,7 @@ function fixture() {
       route: { providerId: "provider", model: "model", baseURL: "https://example.test", protocol: "openai-compatible" },
       tools: ["expert_return"], maxSteps: 4, context: [],
     },
-    runId: "run-a", handoff: null, reconciled: false, review: null, settlement: null, effects: {},
+    runId: "run-a", handoff: null, reconciled: false, review: null, humanDecision: null, effects: {},
   };
   state.assignments[assignment.id] = assignment;
   const run: RunView = {

@@ -253,7 +253,7 @@ test("J-SENSING: a team of teams of teams splits the work, somebody else checks 
     expect([c!.status, m!.status, e!.status]).toEqual(["done", "done", "done"]);
     expect([c!.origin, m!.origin, e!.origin].map((o) => [o.kind, o.id, o.step])).toEqual([["mandate", duty, undefined], ["institution", c!.caseId, "first"], ["institution", m!.caseId, "first"]]);
     expect(e!.origin.chain).toEqual([duty, top, middle]);
-    expect(stepOf(c!, "first")).toMatchObject({ participant: middle, status: "done", note: "Settled by the team that holds it" });
+    expect(stepOf(c!, "first")).toMatchObject({ participant: middle, status: "done", note: "Done by the team that holds it; settled" });
     expect(stepOf(c!, "check")).toMatchObject({ participant: far, verdict: "holds" });
     expect(stepOf(c!, "first").output).toContain("first");
     expect(await cases(app, west)).toHaveLength(2);

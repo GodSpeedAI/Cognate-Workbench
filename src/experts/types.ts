@@ -1,5 +1,6 @@
 // Native Expert identities outlive Cognate runs. Canonical state is a versioned Cognate thread,
 // written through typed commands and reconstructed from state.changed events.
+import type { HumanDecision } from "../domain/workStates.ts";
 import type { ModelConfig } from "../components/providerRegistry.ts";
 import type { ModelMessage } from "@godspeedai/cognate-capabilities";
 import type { CaseContext } from "@godspeedai/cognate-runtime-api";
@@ -144,7 +145,8 @@ export interface Assignment {
   follows?: string;
   reconciled: boolean; review: { verdict: "revision" | "accept" | "escalate"; rationale: string; evidence: string[]; by: string } | null;
   effects?: Record<string,{commitmentId:string;state:string;tool:string;resolvedBy?:string}>;
-  settlement: { decision: "accepted" | "revision"; by: string; rationale: string } | null;
+  /** A person's acceptance of the returned work. Never settlement (`domain/workStates.ts`). */
+  humanDecision: HumanDecision | null;
   /** SEA-Forge#145: gauntlet spend written back when the run has no native runtime Assignment
    * for `assignment.spend` to land on (bridge-started Expert runs). One entry per gauntlet
    * reservation; `costUsd: null` is the unknown/poison marker. Absent on pre-#145 records. */

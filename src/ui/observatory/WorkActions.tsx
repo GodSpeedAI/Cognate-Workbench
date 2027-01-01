@@ -30,8 +30,8 @@ export function WorkActions({ assignment: a, state }: { readonly assignment: Ass
       <div className="tj-acts">
         {live && a.teamId && a.status !== "queued" && <button type="button" onClick={() => setAsking(asking === "message" ? undefined : "message")} aria-expanded={asking === "message"}>{`Message ${name}`}</button>}
         {live && <button type="button" disabled={!!busy} onClick={() => void act("stop", () => call("team.cancel", { assignmentId: a.id, attempt: a.attempt }), root ? "Stopped, with everything given out under it." : "Stopped.")}>{busy === "stop" ? "Stopping…" : "Stop"}</button>}
-        {!live && root && a.handoff && a.settlement?.decision !== "accepted" && <button type="button" onClick={() => setAsking(asking === "accept" ? undefined : "accept")} aria-expanded={asking === "accept"}>Accept…</button>}
-        {!live && root && a.handoff && !a.settlement && <button type="button" onClick={() => setAsking(asking === "revision" ? undefined : "revision")} aria-expanded={asking === "revision"}>Send back…</button>}
+        {!live && root && a.handoff && a.humanDecision?.decision !== "accepted" && <button type="button" onClick={() => setAsking(asking === "accept" ? undefined : "accept")} aria-expanded={asking === "accept"}>Accept…</button>}
+        {!live && root && a.handoff && !a.humanDecision && <button type="button" onClick={() => setAsking(asking === "revision" ? undefined : "revision")} aria-expanded={asking === "revision"}>Send back…</button>}
         {(a.status === "failed" || a.status === "cancelled") && root && <button type="button" disabled={!!busy || a.attempt >= 3} title={a.attempt >= 3 ? "This was tried three times. Give a new objective instead." : undefined} onClick={() => void act("retry", () => call("team.retry", { assignmentId: a.id, attempt: a.attempt, surface: "workbench" }), "Trying again. The earlier try stays on record.")}>Try again</button>}
       </div>
       {asking && (

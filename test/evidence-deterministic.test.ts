@@ -16,18 +16,8 @@ import { StandingWork } from "../src/institutions/mandates.ts";
 import { readBindings, readManifest } from "../src/institutions/manifest.ts";
 import { overview } from "../src/institutions/overview.ts";
 import { compilePlan } from "../src/institutions/plan.ts";
-import {
-  apart,
-  caseAcceptanceState,
-  casePermissionState,
-  caseSettlementState,
-  decisionDigest,
-  InstitutionsService,
-  isCaseSettled,
-  selfSettled,
-  selfSettledDetail,
-  whoDid,
-} from "../src/institutions/service.ts";
+import { apart, decisionDigest, InstitutionsService, selfSettled, selfSettledDetail, whoDid } from "../src/institutions/service.ts";
+import { caseAcceptanceState, casePermissionState, caseSettlementState, isCaseSettled } from "../src/domain/workStates.ts";
 import { ObservationMissingError } from "../src/settlement/realitytrace.ts";
 import { caseThread } from "../src/institutions/store.ts";
 import type { Binding, InstitutionCase, Manifest } from "../src/institutions/types.ts";

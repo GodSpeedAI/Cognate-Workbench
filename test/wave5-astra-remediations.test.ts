@@ -336,7 +336,7 @@ describe("Wave 5A remediations", () => {
       });
       await waitForState(
         testApp,
-        (candidate) => candidate.assignments[parent.id]?.settlement?.decision === "accepted",
+        (candidate) => candidate.assignments[parent.id]?.humanDecision?.decision === "accepted",
         "accepted settlement projection",
       );
 

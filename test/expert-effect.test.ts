@@ -17,7 +17,7 @@ function harness(options: { readonly failAfterEffect?: boolean; readonly allowed
     authorityTools: [...(options.allowedTools ?? ["edit"])] as ExpertTool[],
     taskId: null, reviews: null,
     execution: { expertId: "builder", assignmentId: "assignment-1", conversationId: "conversation-1", teamId: "team-1", instructions: "", route: { providerId: "fake", model: "fake", baseURL: "https://example.invalid", protocol: "openai-compatible" }, tools: [...(options.allowedTools ?? ["edit"])] as ExpertTool[], maxSteps: 4, context: [] },
-    runId: "run-1", handoff: null, reconciled: false, review: null, settlement: null, effects: {},
+    runId: "run-1", handoff: null, reconciled: false, review: null, humanDecision: null, effects: {},
   };
   const runtime = {
     store,

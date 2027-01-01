@@ -99,7 +99,7 @@ const assignment = (review: Assignment["review"]): Assignment => ({
     taskId: null, reviews: null,
     execution: { expertId: "verifier", assignmentId: "assignment-1", conversationId: "conversation-1", instructions: "Verify", route: { providerId: "mock", baseURL: "http://localhost/v1", protocol: "openai-compatible", model: "mock" }, tools: ["read"], maxSteps: 3, context: [] },
     runId: "run-1", handoff: { assignmentId: "assignment-1", expertId: "verifier", runId: "run-1", disposition: "result", output: "Checked", artifacts: [], evidence: ["test passed"], uncertainties: [], failures: [], followUp: [] },
-    reconciled: true, review, settlement: null,
+    reconciled: true, review, humanDecision: null,
 });
 
 const independent = (): Assignment => ({
@@ -114,7 +114,7 @@ describe("AssignmentSettlement", () => {
     const html = renderToStaticMarkup(<AssignmentSettlement assignment={current} assignments={[current]} experts={{}} traces={{}} busy={false} onReview={() => {}} onSettle={() => {}} />);
     expect(html).toContain("A returned result is still an assertion");
     expect(html).toContain("Only the human operator");
-    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Accept settlement<\/button>/);
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Accept result<\/button>/);
   });
 
   test("exposes settlement only after the review record supports it", () => {
@@ -124,7 +124,7 @@ describe("AssignmentSettlement", () => {
     const traces = { "run-independent": [{ toolCallId: "tc-1", tool: "read", args: {}, status: "success" as const }] };
     const html = renderToStaticMarkup(<AssignmentSettlement assignment={current} assignments={[current, other]} experts={experts} traces={traces} busy={false} onReview={() => {}} onSettle={() => {}} />);
     expect(html).toContain("Human review: accept");
-    expect(html).toMatch(/<button[^>]*>Accept settlement<\/button>/);
+    expect(html).toMatch(/<button[^>]*>Accept result<\/button>/);
   });
 });
 
