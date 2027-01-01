@@ -1,0 +1,22 @@
+{
+  "about": "The checks that must have succeeded on a commit before automation merges or publishes it (GodSpeedAI/SEA-Forge, .github/actions/verified-commit). Read from main only.",
+  "owner": "SPRIME01",
+  "merge": {
+    "verify.yml": [
+      "verify"
+    ],
+    "clean-install.yml": [
+      "clean-install",
+      "clean-install-arm64"
+    ]
+  },
+  "publish": {
+    "verify.yml": [
+      "verify"
+    ],
+    "clean-install.yml": [
+      "clean-install",
+      "clean-install-arm64"
+    ]
+  }
+}

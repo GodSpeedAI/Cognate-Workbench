@@ -6,16 +6,15 @@ name: clean-install
 on:
   push:
     branches: [main]
-    paths-ignore: ['**/*.md', 'docs/**', '.agents/**']
   pull_request:
-    paths-ignore: ['**/*.md', 'docs/**', '.agents/**']
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: workbench-clean-install-${{ github.ref }}
+  # Every push to main has a run of its own: a commit whose run was dropped could never be proved.
+  group: workbench-clean-install-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

@@ -6,16 +6,15 @@ name: verify
 on:
   push:
     branches: [main, migration/**]
-    paths-ignore: ['**/*.md', 'docs/**', '.agents/**']
   pull_request:
-    paths-ignore: ['**/*.md', 'docs/**', '.agents/**']
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: workbench-verify-${{ github.ref }}
+  # Every push to main has a run of its own: a commit whose run was dropped could never be proved.
+  group: workbench-verify-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -29,6 +28,7 @@ jobs:
         with:
           bun-version: 1.4.0
       - uses: extractions/setup-just@dd310ad5a97d8e7b41793f8ef055398d51ad4de6 # v2
+      - uses: GodSpeedAI/SEA-Forge/.github/actions/release-guard@14de3cc8a2d1f3cf835227e64ad91bef5460ec2d
       - run: bun install --frozen-lockfile
       - name: Cognate pins (exact versions, npm registry only)
         run: bun run scripts/check-cognate-pins.ts
