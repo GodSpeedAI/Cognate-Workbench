@@ -88,6 +88,9 @@ describe.skipIf(process.platform === "win32")("J-DESKTOP-launch launch (fake bro
       expect(seen.argv).toContain(`--app=http://127.0.0.1:${port}`);
       expect(seen.argv).toContain(`--user-data-dir=${join(dir, "home", "app-window")}`);
       expect(seen.health).toBe(200);
+      const closingStops = async () => ((await (await fetch(`http://127.0.0.1:${port}/health`)).json()) as { closingStops?: boolean }).closingStops;
+      // This window is waited for: closing it stops the server.
+      expect(await closingStops()).toBe(true);
 
       // Second launch while the first window is still open: reuses the instance, opens a window, exits 0.
       const second = Bun.spawn([process.execPath, cli, "launch"], { env: { ...env, OPEN_WHILE: "" }, stdout: "pipe", stderr: "pipe" });
@@ -103,6 +106,14 @@ describe.skipIf(process.platform === "win32")("J-DESKTOP-launch launch (fake bro
       expect(await Promise.race([first.exited, Bun.sleep(30_000).then(() => "timeout")])).toBe(0);
       expect(await portOpen(port)).toBe(false);
       expect(existsSync(join(dir, "home", "server.lock"))).toBe(false);
+
+      // A window that hands itself to a running browser leaves the server behind it, which says so.
+      const handed = Bun.spawn([process.execPath, cli, "launch"], { env: { ...env, OPEN_WHILE: "" }, stdout: "pipe", stderr: "pipe" });
+      started.push(handed);
+      const until = Date.now() + 60_000;
+      while (!(await portOpen(port))) { if (Date.now() > until) throw new Error("the server never answered"); await Bun.sleep(200); }
+      await Bun.sleep(1000);
+      expect(await closingStops()).toBe(false);
     } finally {
       // When something failed, the program is still there: it must be gone before its folder is.
       for (const one of started) one.kill("SIGTERM");
@@ -110,4 +121,19 @@ describe.skipIf(process.platform === "win32")("J-DESKTOP-launch launch (fake bro
       await rm(dir, { recursive: true, force: true });
     }
   }, 120_000);
+
+  test("without a window to wait for, the server says that closing a page stops nothing", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "launch-"));
+    const port = await freePort();
+    const server = Bun.spawn([process.execPath, cli, "launch"], { env: { ...process.env, COGNATE_NO_WINDOW: "1", COGNATE_WORKBENCH_HOME: join(dir, "home"), PORT: String(port) }, stdout: "ignore", stderr: "ignore" });
+    try {
+      const deadline = Date.now() + 60_000;
+      while (!(await portOpen(port))) { if (Date.now() > deadline) throw new Error("the server never answered"); await Bun.sleep(200); }
+      expect(((await (await fetch(`http://127.0.0.1:${port}/health`)).json()) as { closingStops?: boolean }).closingStops).toBe(false);
+    } finally {
+      server.kill("SIGTERM");
+      await server.exited;
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 90_000);
 });

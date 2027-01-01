@@ -239,6 +239,8 @@ async function launch(): Promise<number> {
     return 0;
   }
 
+  // Without a window to wait for, the server stays when a page is closed, and the page must not say otherwise.
+  if (!browser) process.env.COGNATE_CLOSE_STOPS = "0";
   const running = await start();
   if (noWindow) return 0;
   if (!browser) {
@@ -249,6 +251,7 @@ async function launch(): Promise<number> {
   const opened = Date.now();
   const code = await launchAppWindow(browser, running.url, home).exited;
   if (Date.now() - opened < HANDOFF_MS) {
+    process.env.COGNATE_CLOSE_STOPS = "0";
     console.log(`[cognate-workbench] the window process exited after ${Date.now() - opened}ms (exit ${code}); it likely handed off to a running browser, so the server keeps running. Run "cognate-workbench stop" to quit.`);
     return 0;
   }

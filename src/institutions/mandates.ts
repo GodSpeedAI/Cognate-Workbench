@@ -1004,6 +1004,8 @@ export class StandingWork {
     }
     return m.used + Math.max(openCaseTokens, billedLive);
   }
+  /** Cases a team or a program is on right now, which closing Workbench would stop until it is started again. */
+  async atWork(tenant: string): Promise<number> { return Object.values((await this.work(tenant)).open).filter((c) => c.moving).length; }
   /** Cases nobody has finished, by name. */
   async openCases(tenant: string, cell?: string): Promise<ReadonlySet<string>> { return new Set(Object.entries((await this.work(tenant)).open).flatMap(([id, c]) => (cell === undefined || c.cell === cell ? [id] : []))); }
   async retired(tenant: string, institutionId: string): Promise<void> {

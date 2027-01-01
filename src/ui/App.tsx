@@ -20,6 +20,7 @@ import { Observatory } from "./observatory/Observatory.tsx";
 import { Assurance } from "./assurance/Assurance.tsx";
 import { CheckItem } from "./assurance/Checks.tsx";
 import { Standing } from "./experts/standing/Standing.tsx";
+import { useViewHistory } from "./shell/useViewHistory.ts";
 import { useWaiting } from "./experts/standing/records.ts";
 import type { CheckRow } from "../assurance/standing.ts";
 import { KeptItem, NAME as REUSE_NAME } from "./observatory/Reuse.tsx";
@@ -5863,6 +5864,19 @@ function AppShell() {
     window.addEventListener("hashchange", apply);
     return () => window.removeEventListener("hashchange", apply);
   }, [observe, assure, lookAfter]);
+  const viewHistory = useViewHistory(
+    { view: currentView === "conversation" && compose ? ("compose" as const) : currentView, session: activeSessionId ?? null, standing: currentView === "standing" ? standingAt ?? null : null, observed: currentView === "trajectory" ? observed : null, assured: currentView === "assurance" ? assured ?? null : null },
+    (to) => {
+      closeSettings();
+      if (to.session && to.session !== activeSessionId && sessions.some((s) => s.id === to.session)) void openSession(to.session).catch(() => {});
+      if (to.view === "plugins") { closeCenterPanels(); setPluginsPanelOpen(true); return; }
+      setView(to.view);
+      if (to.standing) setStandingAt(to.standing);
+      if (to.observed) setObserved(to.observed);
+      if (to.assured) setAssured(to.assured);
+    },
+    (p) => p.view === "conversation" && p.session === null,
+  );
   const viewLabel: Record<CenterView, string> = { conversation: "", compose: "", trajectory: "Trajectory", workbench: "Workbench", experts: "Experts & Teams", assurance: "Assurance", standing: "Standing responsibilities", plugins: "Plugins" };
   const crumbs: string[] = [];
   const boundHarnessId = activeSessionId ? harnessBindings.get(activeSessionId)?.harnessId : null;
@@ -6680,6 +6694,8 @@ function AppShell() {
       )}
       <main id="main-content" className={showSettings ? "center-column shell-hidden" : "center-column"}>
         <MainHeader
+          onBack={viewHistory.back}
+          onForward={viewHistory.forward}
           sidebarHidden={collapsed}
           onShowSidebar={() => setCollapsed(false)}
           sidebarChord={chordFor("toggle-sidebar")}

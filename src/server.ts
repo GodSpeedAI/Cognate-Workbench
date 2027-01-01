@@ -1311,8 +1311,13 @@ setPublicBasePath(${JSON.stringify(basePath)});
 const shellKind = ${JSON.stringify(shellKind)};
 if (shellKind === "chromium-app") {
   const wbWindow = window as unknown as { __wbInFlight?: boolean };
+  // Standing work runs in the server behind this window and no session shows it, so the server is asked.
+  // As the desktop shell does, what cannot be told is asked about. Where the server outlives the window, nothing stops.
+  let standingAtWork = true;
+  const look = () => fetch(${JSON.stringify(basePath)} + "/health").then((r) => r.json()).then((h) => { standingAtWork = h.closingStops !== false && h.standingAtWork !== 0; }).catch(() => { standingAtWork = true; });
+  void look(); setInterval(look, 3000);
   window.addEventListener("beforeunload", (event) => {
-    if (wbWindow.__wbInFlight) {
+    if (wbWindow.__wbInFlight || standingAtWork) {
       event.preventDefault();
       event.returnValue = " ";
     }
@@ -2500,14 +2505,22 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
         } catch {
           // unknown counts; the close guard decides fail-closed
         }
+        // Standing work runs in this process too, and no session shows it. Closing stops it until the next start.
+        let standingAtWork: number | undefined;
+        try {
+          standingAtWork = await theInstitutions().standing.atWork(operatorCaller.tenant);
+        } catch {
+          // unknown, as above
+        }
         return Response.json(
           {
             ok: true,
             semantic: { objects: domain.projection.objects.length, digest: domain.projection.source.digest },
             execution: { posture: executionPosture, linuxContainmentConfigured: await containment.ready() },
-            ...(shell ? { shell } : {}),
+            ...(shell ? { shell, closingStops: process.env.COGNATE_CLOSE_STOPS !== "0" } : {}),
             ...(runsInFlight !== undefined ? { runsInFlight } : {}),
             ...(pendingApprovals !== undefined ? { pendingApprovals } : {}),
+            ...(standingAtWork !== undefined ? { standingAtWork } : {}),
           },
           { headers: hardened() },
         );

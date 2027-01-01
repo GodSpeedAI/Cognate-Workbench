@@ -4253,6 +4253,8 @@ body.is-col-resizing {
 
 .main-header-toggle { flex-shrink: 0; margin-left: -8px; }
 .main-header-toggle .flip-icon { transform: scaleX(-1); }
+.main-header-history { display: flex; flex-shrink: 0; }
+.main-header-history .flip-icon { transform: scaleX(-1); }
 
 .main-header .breadcrumb {
   max-width: none;

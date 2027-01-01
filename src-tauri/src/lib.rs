@@ -82,6 +82,20 @@ pub fn run() {
         });
 }
 
+/// What to say before closing, or `None` when nothing would be stopped. Anything unknown asks.
+fn close_warning(state: &backend::HealthState) -> Option<&'static str> {
+    let known =
+        state.healthy && state.runs_in_flight == Some(0) && state.pending_approvals == Some(0);
+    match state.standing_at_work {
+        Some(0) if known => None,
+        Some(n) if n > 0 && known => Some(
+            "A team is still working. Teams work only while Workbench is open: quitting stops \
+             this work, and it carries on when you start Workbench again. Quit?",
+        ),
+        _ => Some("A run is in flight or its state is unknown. Quit and stop the agent run?"),
+    }
+}
+
 /// The fail-closed close guard (design §2), scoped by backend ownership:
 /// - reused backend: the shell exits; the backend keeps its own owner — nothing to confirm.
 /// - shell-owned backend: confirm before close whenever work is in flight (the server's own
@@ -94,14 +108,9 @@ fn close_requested(app: &tauri::AppHandle, api: tauri::CloseRequestApi) {
     }
     let port = backend::backend_port(app);
     let state = backend::health_state(port);
-    let known_idle = state.healthy
-        && state.runs_in_flight.is_some()
-        && state.pending_approvals.is_some()
-        && state.runs_in_flight == Some(0)
-        && state.pending_approvals == Some(0);
-    if known_idle {
+    let Some(warning) = close_warning(&state) else {
         return; // idle and healthy: close proceeds
-    }
+    };
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
@@ -109,7 +118,7 @@ fn close_requested(app: &tauri::AppHandle, api: tauri::CloseRequestApi) {
     api.prevent_close();
     use tauri_plugin_dialog::DialogExt;
     app.dialog()
-        .message("A run is in flight or its state is unknown. Quit and stop the agent run?")
+        .message(warning)
         .title("Quit Cognate Workbench")
         .buttons(tauri_plugin_dialog::MessageDialogButtons::OkCancelCustom(
             "Quit and stop".to_string(),
@@ -324,5 +333,28 @@ fn handle_menu_event(app: &tauri::AppHandle, id: &str) {
             let _ = window.set_zoom(1.0);
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state(runs: u32, standing: Option<u32>) -> backend::HealthState {
+        backend::HealthState {
+            healthy: true,
+            runs_in_flight: Some(runs),
+            pending_approvals: Some(0),
+            standing_at_work: standing,
+        }
+    }
+
+    #[test]
+    fn closing_says_what_it_would_stop() {
+        assert!(close_warning(&state(0, Some(0))).is_none());
+        assert!(close_warning(&state(0, Some(1)))
+            .is_some_and(|words| words.contains("carries on when you start Workbench again")));
+        assert!(close_warning(&state(1, Some(1))).is_some_and(|words| words.contains("agent run")));
+        assert!(close_warning(&state(0, None)).is_some());
     }
 }
