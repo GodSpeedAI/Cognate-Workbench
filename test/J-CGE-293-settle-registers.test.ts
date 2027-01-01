@@ -1,35 +1,29 @@
 // J-CGE-293 (SEA-Forge#293): settling accepted work registers its artifact in the same step. Real Workbench, real
-// sea-forge-server, a RealityTrace that keeps `measured_content_sha256` (RealityTrace#42) and real bubblewrap; only the
+// sea-forge-server, RealityTrace 0.7.0 or later (the first to keep `measured_content_sha256`) and real bubblewrap; only the
 // model is mocked. No `artifact_register` is sent: the operator's settle carries the registration.
 //   1. The Workbench runs the approved verifier over `marker.txt` and SEA-Forge accepts the criterion decision.
 //      The evidence chain it presented is copied off the socket, unchanged.
 //   2. The operator hands over the file's bytes, then settles that operation with the same chain and the artifact's
 //      terms. The cell policy needs `artifact_lifecycle` for the operator.
-// Opt-in as the other live journeys, plus REALITYTRACE_DIGEST_BIN while no RealityTrace release has #42.
+// Opt-in as the other live journeys.
 import { randomUUID } from "node:crypto";
 import { connect, createServer, type Server } from "node:net";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
-import { expect, test } from "bun:test";
+import { expect } from "bun:test";
 import { createClient } from "@godspeedai/cognate-client";
 import { connectTransport, devToken } from "@godspeedai/cognate-protocol-connect-bun";
 import { createRemoteRuntimeService } from "@godspeedai/cognate-protocol-connect";
 import { externalAuthorityFromEnv } from "../src/capabilities/governance.ts";
-import { seaStackRequired } from "./support/bwrapGate.ts";
 import { seaForgeCall } from "./support/sea-forge-raw.ts";
 import { bootAimock } from "./helpers.ts";
-
-const digestRt = process.env.REALITYTRACE_DIGEST_BIN;
-if (digestRt) process.env.REALITYTRACE_BIN = digestRt;
-const { gitWorkspace, liveSettlementTest, SETTLEMENT_POLICY, startLiveCell, until } = await import("./liveSettlement.ts");
-const journey = digestRt || seaStackRequired() ? liveSettlementTest : test.skip;
+import { gitWorkspace, liveSettlementTest, SETTLEMENT_POLICY, startLiveCell, until } from "./liveSettlement.ts";
 
 const POLICY = `${SETTLEMENT_POLICY}  - { name: operator-settles, verdict: allow, actor_role: operator, operation_kind: settlement_declaration }
   - { name: operator-registers, verdict: allow, actor_role: operator, operation_kind: artifact_lifecycle }
 `;
 
-journey("J-CGE-293 (live): an operator's settle of accepted work registers its artifact with no separate register command", async () => {
-  expect(digestRt, "REALITYTRACE_DIGEST_BIN must name a RealityTrace with #42").toBeTruthy();
+liveSettlementTest("J-CGE-293 (live): an operator's settle of accepted work registers its artifact with no separate register command", async () => {
   let cell: Awaited<ReturnType<typeof startLiveCell>> | undefined;
   let app: Awaited<ReturnType<typeof import("../src/server.ts").startServer>> | undefined;
   let client: ReturnType<typeof createClient> | undefined;

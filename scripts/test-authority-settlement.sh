@@ -5,7 +5,6 @@
 # (test/support/bwrapGate.ts), and this script additionally asserts ZERO skips, at least the expected number of passing tests per file,
 # and that each suite's journey test is named in the output as passing. One `bun test` process per file (they share a PostgreSQL store
 # and a real network namespace). Needs the binaries (scripts/setup-sea-stack.sh), COGNATE_BWRAP_TEST_ATTESTATION and COGNATE_POSTGRES_URL.
-# J-CGE-293 also needs REALITYTRACE_DIGEST_BIN (setup-sea-stack.sh with SEA_STACK_NEED_DIGEST_RT=1).
 set -uo pipefail
 # file : minimum passing tests : the journey that must be reported as passing
 suites=(
