@@ -450,8 +450,9 @@ export class Changes {
     const about = c.kind === "duty.new" ? [terms.serves.name, ...effectsOf(terms).map((e) => e.subject)] : [c.target!.id, ...(m ? [m.terms.serves.name] : [])];
     const teams = [m ? (await this.there(tenant, m.institutionId))! : c.kind === "team.dissolve" || (c.kind === "routine.change" && !m) ? (await this.there(tenant, c.target!.id))! : mine, ...(c.to ? [(await this.there(tenant, c.to.id))!] : [])];
     // From what is on record, never from the words of whoever asks: they would choose their own judge.
+    const own = m ?? (c.by.case ? await this.own(tenant, (await this.institutions.read<InstitutionCase>(tenant, caseThread(c.by.case))).record) : undefined);
     // Its answer is final: where it names nobody, nobody else is looked for here.
-    const decides = await this.standing.conflicts.decider(tenant, teams, about);
+    const decides = await this.standing.conflicts.decider(tenant, teams, about, [], own && { institutionId: own.institutionId, role: own.terms.owner });
     return { decides, teams };
   }
   /** The duty it is about, if it is about one. */

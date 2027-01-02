@@ -354,9 +354,9 @@ export class Conflicts {
    * conflict decides for the others. One team alone is ruled by its own model. With no team above several, it is the person
    * who answers for every side, and where that is not one person, no team is named. A side that comes without an owner, as a
    * team or a role does, is answered for by whoever decides or settles in that team, and where programs do that, by its person if it
-   * has only one.
+   * has only one. `accountable` is who looks after the duty a change is about. It counts only where nobody decides or settles there.
    */
-  async decider(tenant: string, teams: readonly Institution[], subject: string | readonly string[], owners: readonly { readonly i: Institution; readonly role: string }[] = []): Promise<Decider> {
+  async decider(tenant: string, teams: readonly Institution[], subject: string | readonly string[], owners: readonly { readonly i: Institution; readonly role: string }[] = [], accountable?: { readonly institutionId: string; readonly role: string }): Promise<Decider> {
     const over = await this.above(tenant, teams), one = new Set(teams.map((t) => t.institutionId)).size === 1;
     const personBound = (i: Institution, role: string) => bindingsOf(i).some((b) => b.role === role && b.substrate === "person");
     const as = (x: Institution, role: string): Decider => {
@@ -372,14 +372,16 @@ export class Conflicts {
     const right = (i: Institution) => of(i, "decision", (s) => subjects.has(low(s.id)) || subjects.has(low(s.resource)));
     const head = (i: Institution) => of(i, "decision") ?? of(i, "settlement");
     const only = (i: Institution) => pick(i, bindingsOf(i).filter((b) => b.substrate === "person" && b.participant.trim() !== "").map((b) => b.role));
+    // In one team: whoever decides, or else settles, or else answers for the duty it is about, or else its only person.
+    const answers = (i: Institution) => head(i) ?? (accountable?.institutionId === i.institutionId && personBound(i, accountable.role) ? pick(i, [accountable.role]) : undefined) ?? only(i);
     // The nearest teams above come first. Several that are equally near count together, as several roles of one team do.
     const together = (level: readonly Institution[], who: (i: Institution) => Decider | undefined) => { const all = level.flatMap((i) => who(i) ?? []); return all.length ? onePerson(all) ?? nobody : undefined; };
     for (const level of [...over, ...(one ? [teams.slice(0, 1)] : [])]) { const d = together(level, right); if (d) return d; }
     const top = one || !over[0] ? undefined : together(over[0], head);
     if (top) return top;
     const sides = owners.map((o) => as(o.i, o.role));
-    if (one) return onePerson(sides) ?? head(teams[0]!) ?? only(teams[0]!) ?? nobody;
-    return onePerson([...sides, ...teams.filter((t) => !owners.some((o) => o.i.institutionId === t.institutionId)).map((t) => head(t) ?? only(t) ?? nobody)]) ?? nobody;
+    if (one) return onePerson(sides) ?? answers(teams[0]!) ?? nobody;
+    return onePerson([...sides, ...teams.filter((t) => !owners.some((o) => o.i.institutionId === t.institutionId)).map((t) => answers(t) ?? nobody)]) ?? nobody;
   }
   /** Teams that give work to all of these, directly or through others, and are none of them: the nearest first, with those that are equally near together. */
   private async above(tenant: string, teams: readonly Institution[]): Promise<Institution[][]> {
@@ -389,9 +391,9 @@ export class Conflicts {
       for (let n = 0; n < next.length && n < 20; n++) for (const up of await this.standing.listed(tenant, `gives\n${next[n]}`)) if (!far.has(up)) { far.set(up, far.get(next[n]!)! + 1); next.push(up); }
       return far;
     }));
-    const all = [...(lists[0]?.keys() ?? [])].filter((id) => !own.has(id) && lists.every((l) => l.has(id))).map((id) => ({ id, far: Math.max(...lists.map((l) => l.get(id)!)) })).sort((a, b) => a.far - b.far).slice(0, 5);
+    const all = [...(lists[0]?.keys() ?? [])].filter((id) => !own.has(id) && lists.every((l) => l.has(id))).map((id) => ({ id, far: Math.max(...lists.map((l) => l.get(id)!)) })).sort((a, b) => a.far - b.far), last = all[4]?.far ?? Infinity;
     const levels = new Map<number, Institution[]>();
-    for (const { id, far } of all) { const i = await this.there(tenant, id); if (i?.status === "active") levels.set(far, [...(levels.get(far) ?? []), i]); }
+    for (const { id, far } of all) if (far <= last) { const i = await this.there(tenant, id); if (i?.status === "active") levels.set(far, [...(levels.get(far) ?? []), i]); }
     return [...levels.values()];
   }
 

@@ -339,3 +339,19 @@ test("J-CONFLICTS review: of teams equally near above, neither is picked for the
     expect(await asked({ [a]: [x, y], [b]: [x], [x]: [y] })).toBe("Mara");
   });
 }, T);
+
+test("J-CONFLICTS review: where nobody decides or settles, whoever owns the duty answers for a change to it", async () => {
+  await withExpertApp(quiet, async (app) => {
+    const l = loop(app), form = shop("owned", { roles: ["Clerk", "Gate", "Manager", "Helper"].map((name) => ({ name })) });
+    const id = await start(app, "Owned", form, [...machineHeld, holds("Helper", "person", "Bo", "", "bo")]), cases: string[] = [];
+    for (const shelf of ["A", "B", "C"]) cases.push((await go(app, "institution.open_case", { institutionId: id, facts: { stock: 1, shelf }, text: "x" })).caseId);
+    const { record } = await l.institutions.institution("local", id);
+    for (const [owner, holder] of [["Manager", "Mara"], ["Helper", "Bo"]] as const) {
+      const mandateId = await give(app, id, { title: `Of ${owner}`, owner, watches: listens(owner) }, true);
+      await l.institutions.exclusive(() => l.institutions.standing.changes.propose("local", `change-${owner}`, { kind: "duty.revise", target: mandateId, terms: { direction: "Look twice" }, reason: "It is better", shows: "stock = 1", evidence: cases }, { record, holder: "Ann", step: "look" }));
+      expect((await items(app)).find((i) => i.id === `change:change-${owner}`)).toMatchObject({ who: { holder } });
+    }
+    // What is no duty's has nobody, as neither of the two decides.
+    expect((await l.institutions.standing.conflicts.decider("local", [record], "x")).holder).toBe("");
+  });
+}, T);
