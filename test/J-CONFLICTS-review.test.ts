@@ -1,4 +1,5 @@
 // What the second review of the conflicts and standing work found, one case each.
+import { wayOut } from "../src/institutions/conflicts.ts";
 import { changeLeave } from "../src/institutions/rights.ts";
 import { expect, test } from "bun:test";
 import type { Manifest } from "../src/institutions/types.ts";
@@ -184,7 +185,7 @@ test("J-CONFLICTS review: a clash with a whole team or with a role is put to the
     const c = await against("team", other, "the step of the others"), ask = (await matters(app)).find((i) => i.id === `conflict:${c}`)!;
     expect(ask.who.holder).toBe("");
     expect(ask.choices).toEqual([]);
-    expect(ask.ifNothing).toContain("Nobody answers for every side");
+    expect(ask.ifNothing).toContain("Nobody can answer alone: let one person decide in each of these teams");
     await expect(conflicts.answer("local", c, "accept", "operator")).rejects.toThrow(/No authorized decider/);
     // A program settles there, and two people are in the team: it is not said who of them answers for it.
     const several = await start(app, "Several", shop("several", { policies: [{ name: "Purpose of Several" }], roles: [...machine().roles, { name: "Helper" }] }), [...machineHeld, holds("Helper", "person", "Bo", "", "bo")]);
@@ -333,7 +334,11 @@ test("J-CONFLICTS review: of teams equally near above, neither is picked for the
     let gives: Record<string, string[]> = {};
     standing.listed = async (_t: string, key: string) => gives[key.slice("gives\n".length)] ?? [];
     const sides = await Promise.all([a, b].map(async (id) => (await l.institutions.institution("local", id)).record)), asked = async (g: typeof gives) => { gives = g; return (await standing.conflicts.decider("local", sides, "x")).holder; };
-    for (const [one, two] of [[x, y], [y, x]] as const) expect(await asked({ [a]: [one, two], [b]: [one, two] })).toBe("");
+    for (const [one, two] of [[x, y], [y, x]] as const) {
+      expect(await asked({ [a]: [one, two], [b]: [one, two] })).toBe("");
+      // What to do about it names the teams where it is undecided, not those below.
+      expect(wayOut(await standing.conflicts.decider("local", sides, "x"))).toBe(`let one person decide in ${one === x ? "X and Y" : "Y and X"}`);
+    }
     expect(await asked({ [a]: [x, z], [b]: [z, x] })).toBe("Mara");
     expect(await asked({ [a]: [y], [b]: [y], [y]: [x] })).toBe("Bo");
     expect(await asked({ [a]: [x, y], [b]: [x], [x]: [y] })).toBe("Mara");

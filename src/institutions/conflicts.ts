@@ -143,6 +143,9 @@ export function isAuthorizedDecider(decider: Decider | null | undefined, binding
   return expected !== "" && actual === expected;
 }
 /** Whether two sides are answered for by one person: the same name, and not two accounts that happen to share it. */
+const NO_TEAM = "No team above both";
+/** What to do about a matter that nobody can answer. It names the team where it is undecided, which can be one above those it is about. */
+export const wayOut = (d: Pick<Decider, "institution"> | undefined): string => (!d || d.institution === NO_TEAM ? "let one person decide in each of these teams, or give them a team above both" : `let one person decide in ${d.institution}`);
 /** The one person these all are, with the account where any of them has it: a name alone cannot answer. Undefined where names differ, one is missing, or two accounts are known. */
 function onePerson(all: readonly Decider[]): Decider | undefined {
   const names = new Set(all.map((x) => low(x.holder))), accounts = new Set(all.flatMap((x) => (x.actorId ? [low(x.actorId)] : [])));
@@ -364,10 +367,10 @@ export class Conflicts {
       return { institution: x.title, institutionId: x.institutionId, role, holder: b?.participant ?? "", ...(b?.actorId ? { actorId: b.actorId } : {}) };
     };
     const subjects = new Set([subject].flat().map(low).filter(Boolean));
-    const nobody: Decider = { institution: one ? teams[0]!.title : "No team above both", role: "", holder: "" };
+    const tie = (...all: readonly Institution[]): Decider => ({ institution: all.map((i) => i.title).join(" and "), role: "", holder: "" }), nobody = one ? tie(teams[0]!) : { ...tie(), institution: NO_TEAM };
     // Whoever it is, it is one person in every role that qualifies. Where several people qualify it is none of them: the order things
     // are declared in decides nothing, and nobody with less of a say steps in for them. Only a step that is not there is passed over.
-    const pick = (i: Institution, roles: readonly string[]): Decider | undefined => (roles.length ? onePerson(roles.map((r) => as(i, r))) ?? nobody : undefined);
+    const pick = (i: Institution, roles: readonly string[]): Decider | undefined => (roles.length ? onePerson(roles.map((r) => as(i, r))) ?? tie(i) : undefined);
     const of = (i: Institution, kind: string, which: (s: Manifest["interactions"][number]) => boolean = () => true) => pick(i, i.manifest.interactions.filter((s) => s.kind === kind && personBound(i, s.performed_by) && which(s)).map((s) => s.performed_by));
     const right = (i: Institution) => of(i, "decision", (s) => subjects.has(low(s.id)) || subjects.has(low(s.resource)));
     const head = (i: Institution) => of(i, "decision") ?? of(i, "settlement");
@@ -375,7 +378,7 @@ export class Conflicts {
     // In one team: whoever decides, or else settles, or else answers for the duty it is about, or else its only person.
     const answers = (i: Institution) => head(i) ?? (accountable?.institutionId === i.institutionId && personBound(i, accountable.role) ? pick(i, [accountable.role]) : undefined) ?? only(i);
     // The nearest teams above come first. Several that are equally near count together, as several roles of one team do.
-    const together = (level: readonly Institution[], who: (i: Institution) => Decider | undefined) => { const all = level.flatMap((i) => who(i) ?? []); return all.length ? onePerson(all) ?? nobody : undefined; };
+    const together = (level: readonly Institution[], who: (i: Institution) => Decider | undefined) => { const all = level.flatMap((i) => who(i) ?? []); return all.length ? onePerson(all) ?? tie(...level.filter(who)) : undefined; };
     for (const level of [...over, ...(one ? [teams.slice(0, 1)] : [])]) { const d = together(level, right); if (d) return d; }
     const top = one || !over[0] ? undefined : together(over[0], head);
     if (top) return top;
