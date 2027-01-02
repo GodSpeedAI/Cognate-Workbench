@@ -234,3 +234,28 @@ test("J-CONFLICTS review: what lacks one number is one matter only where one per
     await expect(standing.answer({ item: mine.id, choice: "raise", expectedDigest: mine.digest }, by)).resolves.toEqual({ settled: 3 });
   });
 }, T);
+
+test("J-CONFLICTS review: the order in which roles are declared decides nothing", async () => {
+  await withExpertApp(quiet, async (app) => {
+    const l = loop(app), { conflicts } = l.institutions.standing;
+    const base = (await l.institutions.institution("local", await team(app, "Base", "Mara"))).record;
+    const made = (n: string, kind: string, held: readonly (readonly [string, string?])[]) => {
+      const like = base.manifest.interactions[0]!;
+      return { ...base, institutionId: `inst-${n}`, title: n, manifest: { ...base.manifest, interactions: held.map((_, k) => ({ ...like, id: `s${k}`, kind, performed_by: `R${k}` })) },
+        revisions: [{ ...base.revisions.at(-1)!, bindings: held.map(([participant, actorId], k) => ({ role: `R${k}`, substrate: "person", participant, ...(actorId ? { actorId } : {}) })) }] } as unknown as typeof base;
+    };
+    const asked = async (kind: string, a: readonly (readonly [string, string?])[], b: readonly (readonly [string, string?])[]) => { const d = await conflicts.decider("local", [made("a", kind, a), made("b", kind, b)], "something else"); return [d.holder, d.actorId]; };
+    const nobody = ["", undefined], mara = ["Mara", "operator"];
+    for (const kind of ["decision", "settlement", "work"]) for (const turned of [false, true]) {
+      const t = <X,>(x: readonly X[]) => (turned ? [...x].reverse() : x);
+      // Two people qualify.
+      expect(await asked(kind, t([["Mara", "operator"], ["Bo", "bo"]]), [["Mara", "operator"]])).toEqual(nobody);
+      // One name, and two accounts behind it.
+      expect(await asked(kind, t([["Mara"], ["Mara", "operator"], ["Mara", "another"]]), [["Mara", "operator"]])).toEqual(nobody);
+      // One person in several roles, who has an account in one of them only.
+      expect(await asked(kind, t([["Mara"], ["Mara", "operator"]]), t([["mara "], ["Mara", "operator"]]))).toEqual(mara);
+      const d = await conflicts.decider("local", [made("a", kind, t([["Mara"], ["Mara", "operator"]]))], "something else");
+      expect([d.holder, d.actorId]).toEqual(mara);
+    }
+  });
+}, T);

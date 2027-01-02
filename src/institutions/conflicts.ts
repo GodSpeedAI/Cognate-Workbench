@@ -143,7 +143,11 @@ export function isAuthorizedDecider(decider: Decider | null | undefined, binding
   return expected !== "" && actual === expected;
 }
 /** Whether two sides are answered for by one person: the same name, and not two accounts that happen to share it. */
-const samePerson = (a: Decider, b: Decider): boolean => low(a.holder) === low(b.holder) && (!a.actorId || !b.actorId || low(a.actorId) === low(b.actorId));
+/** The one person these all are, with the account where any of them has it: a name alone cannot answer. Undefined where names differ, one is missing, or two accounts are known. */
+function onePerson(all: readonly Decider[]): Decider | undefined {
+  const names = new Set(all.map((x) => low(x.holder))), accounts = new Set(all.flatMap((x) => (x.actorId ? [low(x.actorId)] : [])));
+  return names.size === 1 && !names.has("") && accounts.size <= 1 ? all.find((x) => x.actorId) ?? all[0] : undefined;
+}
 export const activeDuty = (m: Mandate): boolean => m.status === "active" || m.status === "paused";
 
 /** What follows from what in an approved model: a step from those it waits for, and a step's result from the step. */
@@ -355,27 +359,22 @@ export class Conflicts {
   async decider(tenant: string, teams: readonly Institution[], subject: string, owners: readonly { readonly i: Institution; readonly role: string }[] = []): Promise<Decider> {
     const over = await this.above(tenant, teams), one = new Set(teams.map((t) => t.institutionId)).size === 1;
     const personBound = (i: Institution, role: string) => bindingsOf(i).some((b) => b.role === role && b.substrate === "person");
-    const right = (i: Institution) => i.manifest.interactions.find((s) => s.kind === "decision" && (low(s.id) === low(subject) || low(s.resource) === low(subject)) && personBound(i, s.performed_by))?.performed_by;
     const as = (x: Institution, role: string): Decider => {
       const b = bindingsOf(x).find((y) => y.role === role);
       return { institution: x.title, institutionId: x.institutionId, role, holder: b?.participant ?? "", ...(b?.actorId ? { actorId: b.actorId } : {}) };
     };
-    const i = over.find(right) ?? (one ? teams.find(right) : undefined);
-    if (i) return as(i, right(i)!);
-    const head = (i: Institution | undefined) => i && (["decision", "settlement"] as const).flatMap((kind) => i.manifest.interactions.filter((s) => s.kind === kind && personBound(i, s.performed_by)))[0]?.performed_by;
-    const only = (i: Institution | undefined) => { const held = i ? bindingsOf(i).filter((b) => b.substrate === "person" && b.participant.trim() !== "") : []; return held.every((b) => samePerson(as(i!, b.role), as(i!, held[0]!.role))) ? held[0]?.role : undefined; };
-    const top = one ? undefined : head(over[0]);
-    if (top) return as(over[0]!, top);
+    // Whoever it is, it is one person in every role that qualifies. The order things are declared in decides nothing.
+    const of = (i: Institution, kind: string, which: (s: Manifest["interactions"][number]) => boolean = () => true) => onePerson(i.manifest.interactions.filter((s) => s.kind === kind && personBound(i, s.performed_by) && which(s)).map((s) => as(i, s.performed_by)));
+    const right = (i: Institution) => of(i, "decision", (s) => low(s.id) === low(subject) || low(s.resource) === low(subject));
+    for (const i of [...over, ...(one ? teams.slice(0, 1) : [])]) { const d = right(i); if (d) return d; }
+    const head = (i: Institution) => of(i, "decision") ?? of(i, "settlement");
+    const only = (i: Institution) => onePerson(bindingsOf(i).filter((b) => b.substrate === "person" && b.participant.trim() !== "").map((b) => as(i, b.role)));
+    const top = one || !over[0] ? undefined : head(over[0]);
+    if (top) return top;
     const sides = owners.map((o) => as(o.i, o.role));
-    if (one) {
-      if (sides.length && sides.every((x) => samePerson(x, sides[0]!))) return sides[0]!;
-      const own = head(teams[0]) ?? only(teams[0]);
-      if (own) return as(teams[0]!, own);
-    } else {
-      const all = [...sides, ...teams.filter((t) => !owners.some((o) => o.i.institutionId === t.institutionId)).map((t) => as(t, head(t) ?? only(t) ?? ""))];
-      // With an account where one side has it: a name alone cannot answer.
-      if (all.length && all.every((x, n) => x.holder !== "" && all.slice(n + 1).every((y) => samePerson(x, y)))) return all.find((x) => x.actorId) ?? all[0]!;
-    }
+    const found = one ? onePerson(sides) ?? head(teams[0]!) ?? only(teams[0]!)
+      : onePerson([...sides, ...teams.filter((t) => !owners.some((o) => o.i.institutionId === t.institutionId)).map((t) => head(t) ?? only(t) ?? as(t, ""))]);
+    if (found) return found;
     return { institution: "No team above both", role: "", holder: "" };
   }
   /** Teams that give work to all of these, directly or through others, and are none of them. */
