@@ -310,6 +310,7 @@ const KNOWN: Record<string, readonly [Partial<Record<"process" | "file" | "serve
   "terminal/types.ts": [{ process: 1 }, PERSON],
   "cli.ts": [{ process: 1, file: 4 }, PERSON],
   "desktop.ts": [{ file: 2 }, PERSON],
+  "domain/worldRef.ts": [{ process: 1, file: 1 }, "Only this same program, started to read a model with fixed arguments, for a person who puts an organization to work. It writes its answer to its own output and no file."],
   "desktopWindow.ts": [{ process: 2 }, PERSON],
   "pg0Launch.ts": [{ process: 2, file: 3 }, PERSON],
   "secrets.ts": [{ file: 4 }, PERSON],
