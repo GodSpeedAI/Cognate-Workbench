@@ -857,3 +857,18 @@ describe("Who did a finished step stays who they were when a case goes to other 
     expect(set).toEqual(["src/institutions/service.ts: c.revision = record.revision;"]);
   });
 });
+
+describe("EVID-3: a check done by another team counts when somebody there says that it holds, not when they are finished", () => {
+  const asked = (gated: boolean): Manifest => ({ ...manifest([step("look", "Looker"), ...(gated ? [step("accept", "Lead", { kind: "settlement" as const, after: ["look"] })] : [])]), roles: [{ name: "Looker" }, ...(gated ? [{ name: "Lead" }] : [])], namespace: `looks-${gated}` });
+  const model: Manifest = { ...manifest([step("work", "Worker"), step("check", "Checker", { kind: "review", reviews: "work", after: ["work"] }), step("settle", "Settler", { kind: "settlement", after: ["check"] })]), roles: [{ name: "Worker" }, { name: "Checker" }, { name: "Settler" }], namespace: "asks-check" };
+  for (const gated of [false, true]) test(gated ? "settled there: it holds" : "only finished there: it is not decided", async () => {
+    const h = makeMemory(), person = (role: string, who: string) => ({ ...holds(role, "person", who), actorId: who.toLowerCase() });
+    const there = await startTeam(h, "Looks", asked(gated), [holds("Looker", "program", "facts.compare", "size >= 0"), ...(gated ? [person("Lead", "Kim")] : [])]);
+    const here = await startTeam(h, "Asks", model, [holds("Worker", "program", "facts.present", "shelf"), holds("Checker", "institution", there), person("Settler", "Sam")]);
+    const { caseId } = await h.cmd<{ caseId: string }>("institution.open_case", { institutionId: here, text: "Fill shelf A", facts: { shelf: "A", size: 1 } });
+    const now = async (id = caseId) => (await h.institutions.read<InstitutionCase>("local", caseThread(id))).record!;
+    if (gated) { const childId = (await now()).runs["1"]!.childId!; await h.cmd("institution.decide", { institutionId: there, caseId: childId, interaction: "accept", decision: "done", expectedDigest: decisionDigest(await now(childId), "accept") }, "kim"); await h.cmd("institution.advance", { institutionId: here, caseId }); }
+    expect((await now()).steps.check).toMatchObject(gated ? { status: "done", verdict: "holds" } : { status: "failed", note: expect.stringContaining("nobody there checked or settled it") });
+    expect((await now()).status).toBe(gated ? "waiting" : "stopped");
+  });
+});

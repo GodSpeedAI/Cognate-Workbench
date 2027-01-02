@@ -13,6 +13,10 @@ const YES = new Set(["yes", "true"]), NO = new Set(["no", "false"]);
 const NEGATED_BEFORE = /\b(?:no|not|never|without|none|missing|lack(?:s|ed|ing)?(?: of)?|absent|isn'?t|aren'?t|wasn'?t|weren'?t|free of|on)\W+(?:\w+\W+){0,2}$/;
 const UP = /\b(?:high(?:er)?|over|above|more|exceed\w*|too (?:much|many)|large|big|expensive|dear|rising|grow\w*|long(?:er)?)\b/;
 const DOWN = /\b(?:low(?:er)?|under|below|less|fewer|short(?:age|er)?|too (?:little|few)|small|cheaper|falling|drop\w*|scarce)\b/;
+/** A limit that is claimed in words: "above 100", "more than 5", "at least 80%". */
+const LIMIT = /\b(?:over|above|under|below|at least|at most|up to|exceed\w*|(?:more|less|fewer|higher|lower|greater|larger|smaller|cheaper|longer|shorter) than|beyond|past)\s+[$€£]?(\d+(?:[.,]\d+)*)(?![\w])|[<>]=?\s*[$€£]?(\d+(?:[.,]\d+)*)(?![\w])/g;
+/** 1,000 and 1000 are the same number. A comma before one or two last digits is a decimal one. */
+const amount = (s: string): number => Number(/,\d{1,2}$/.test(s) ? s.replaceAll(".", "").replace(",", ".") : s.replaceAll(",", ""));
 const escaped = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const whole = (body: string): RegExp => new RegExp(`(?<![a-z0-9_])(?:${body})(?![a-z0-9_])`, "g");
 
@@ -37,6 +41,9 @@ export function offConcern(c: Condition, reason: string, claim: string, all: str
     return claimed.every((x) => x === shown) ? null : "it does not support the proposed concern, which claims the opposite";
   }
   if (equality) return own || valueNamed ? null : "it does not support the proposed concern, which never names that value";
+  // Records above 5 say nothing about a concern that speaks of above 100.
+  const limits = [...said.matchAll(LIMIT)].map((m) => amount(m[1] ?? m[2]!));
+  if (limits.length && Number.isFinite(Number(c.value)) && !limits.includes(Number(c.value))) return "it does not support the proposed concern, which claims another limit";
   const up = c.op === ">" || c.op === ">=";
   return (up ? DOWN : UP).test(said) && !(up ? UP : DOWN).test(said) ? "it does not support the proposed concern, which claims the other direction" : null;
 }

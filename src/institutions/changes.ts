@@ -106,6 +106,9 @@ const among = (all: unknown, some: unknown): boolean => Array.isArray(all) && Ar
 /** Each watch is one of those it had, or one of those looked at less often, and none stands for two. */
 function rarer(was: readonly Watch[], now: readonly Watch[]): boolean {
   const left = [...was], take = (fits: (old: Watch) => boolean): boolean => { const at = left.findIndex(fits); if (at >= 0) left.splice(at, 1); return at >= 0; };
+  // Watches are alternatives, and what reads them may tell by the ones that are left who decides. Taking one of two for the same event away says something else about it.
+  const event = (w: Watch) => (w.kind === "event" ? `${w.source}\n${w.type}` : undefined);
+  if (was.some((o) => event(o) !== undefined && !now.some((w) => canonicalJson(w) === canonicalJson(o)) && now.some((w) => event(w) === event(o)))) return false;
   const rest = (w: Watch) => { const { recurrence: _r, everyMinutes: _e, ...other } = w as Watch & Record<string, unknown>; return canonicalJson(other); }, days = (r: { kind: string; weekdays?: readonly number[] }) => (r.kind === "daily" ? [0, 1, 2, 3, 4, 5, 6] : r.weekdays ?? []);
   return now.filter((w) => !take((old) => canonicalJson(old) === canonicalJson(w))).every((w) => take((old) => rest(old) === rest(w) && (
     (old.kind === "repository" && w.kind === "repository" && w.everyMinutes >= old.everyMinutes)

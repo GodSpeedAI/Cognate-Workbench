@@ -182,13 +182,11 @@ export function isAuthorizedStepDecider(binding: Binding | undefined, actorId: s
  */
 export function formerActors(revisions: readonly Revision[], role: string, now: Binding | undefined): string[] {
   const former: string[] = [];
-  let holder: string | undefined, changedBy: string | undefined;
   for (const r of revisions) {
     const b = r.bindings.find((x) => x.role === role);
-    if (identity(b) !== holder) { holder = identity(b); changedBy = r.by.trim(); }
     if (b?.substrate === "person" && b.actorId && identity(b) !== identity(now)) former.push(b.actorId.trim());
   }
-  return former.filter((a) => a !== changedBy);
+  return former;
 }
 const settled = (s: CaseStep): boolean => s.status === "done" || s.status === "skipped";
 
@@ -198,7 +196,7 @@ const stepPermit = (item: PlanItem): string => `step:${item.interactions[0]!}`;
 const childOf = (requestId: string): string => `case-${short(requestId)}${short({ requestId })}`;
 
 /** What another team says about the case it was given. */
-export interface Returned { readonly status: InstitutionCase["status"] | "closed"; readonly reason: string; readonly output: string; readonly tokens: number; readonly workers: readonly string[]; readonly childId: string; readonly receipt?: unknown; /** Absent when the other side did not say. */ readonly settlement?: CaseSettlementState }
+export interface Returned { readonly status: InstitutionCase["status"] | "closed"; readonly reason: string; readonly output: string; readonly tokens: number; readonly workers: readonly string[]; readonly childId: string; readonly receipt?: unknown; /** Somebody there checked or settled it, and said that it holds. Work that is only finished says nothing about that. */ readonly holds?: true; /** Absent when the other side did not say. */ readonly settlement?: CaseSettlementState }
 
 export class InstitutionsService {
   readonly #queue = createRuntimeMutex();
@@ -928,9 +926,9 @@ export class InstitutionsService {
     const revision = revisionOf(record, c.revision);
     const stop = (reason: string) => { c.status = "stopped"; c.reason = reason; };
     const waiting: string[] = [], holding: string[] = [], manifest = shaped(record.manifest, revision);
-    let working = false, asked = false, held: InstitutionCase["held"];
-    // What allowed this case may have ended since. It is asked once per look, and only when something would be started.
-    const mayGo = async (): Promise<boolean> => { if (!asked) { asked = true; held = await this.standing.mayGo(ctx.tenant, c); if (held) c.held = held; else delete c.held; } return !held; };
+    let working = false, held: InstitutionCase["held"];
+    // What allowed this case may have ended since. It is asked before every start: one look can start several steps, one after the other.
+    const mayGo = async (): Promise<boolean> => { if (!held) { held = await this.standing.mayGo(ctx.tenant, c); if (held) c.held = held; else delete c.held; } return !held; };
     for (const id of revision.without ?? []) if (c.steps[id]!.status === "pending") c.steps[id] = { status: "skipped", note: "Left out: a person approved to do without it", startedAt: this.now(), endedAt: this.now() };
     const wait = (item: PlanItem, reason: string, asked = true) => {
       for (const id of item.interactions) { const { asked: _was, ...step } = c.steps[id]!; c.steps[id] = { ...step, status: "waiting", startedAt: step.startedAt ?? this.now(), ...(asked ? { asked: true as const } : {}) }; }
@@ -1161,6 +1159,8 @@ export class InstitutionsService {
     if (got.status === "closed") return { failed: `${step.id} was given up by the team that holds it${got.reason ? `: ${got.reason}` : ""}` };
     if (got.status !== "done") return { waiting: (got.status === "running" ? got.reason || `${participant.startsWith("cell:") ? "The other cell" : "The other team"} is working on it` : got.status === "stopped" ? `The other team has stopped: ${got.reason}` : `The other team is waiting: ${got.reason}`).slice(0, 600) };
     const review = step.kind === "review" || step.reviews !== null;
+    // Finished is not accepted. A check counts when somebody there says that it holds.
+    if (review && !got.holds) { if (ended) await ended("done", got.receipt); return { failed: `${step.id} is not decided: ${participant.startsWith("cell:") ? "the other cell" : "the other team"} finished its work, and nobody there checked or settled it` }; }
     c.steps[step.id] = { ...c.steps[step.id]!, status: "done", note: returnedNote(got.settlement), output: got.output, verdict: review ? "holds" : null, by: run.cell ?? participant, workers: named === ANY ? [...new Set([participant.toLowerCase(), ...got.workers])] : got.workers, ...(got.receipt ? { receipt: got.receipt } : {}), tokens: got.tokens, endedAt: this.now(), startedAt: c.steps[step.id]!.startedAt ?? this.now() };
     if (ended) await ended("done", got.receipt);
     return {};
@@ -1225,6 +1225,7 @@ export class InstitutionsService {
     const made = record.manifest.interactions.filter((i) => c.steps[i.id]!.status === "done"), told = made.filter((i) => c.steps[i.id]!.output);
     return {
       childId: c.caseId, status: c.closed ? "closed" : c.status, reason: doubt?.reason ?? c.reason, tokens: tokensOf(c), settlement: settlementShown(doubt, record.manifest, c),
+      ...(c.status === "done" && made.some((i) => i.kind === "settlement" || c.steps[i.id]!.verdict === "holds") ? { holds: true as const } : {}),
       output: told.map((i) => `${i.id}: ${c.steps[i.id]!.output}`).join("\n").slice(0, MAX_OUTPUT),
       workers: [...new Set(made.flatMap((i) => { const who = whoDid(i, bindings, c), by = c.steps[i.id]!.by; return who.length || !by ? who : [by.startsWith("cell:") ? doer(by) : `actor:${by.trim()}`]; }))],
     };

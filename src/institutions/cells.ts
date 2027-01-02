@@ -48,6 +48,8 @@ const KEY = "institutions:cell-key", FRESH_MS = 5 * 60_000, MAX_BODY = 512 * 102
 const SOON_MS = 1_500;
 /** A yes counts for this long after SEA-Forge gave it. Whatever has not begun by then is asked about again. */
 export const FRESH_YES_MS = 5 * 60_000;
+/** What starts a step has to have been decided just before. Longer than one question is waited for, and no longer than it has to be. */
+const START_YES_MS = 10_000;
 /** What another cell offered is used for this long after it was heard. */
 const OFFER_MS = 5 * 60_000;
 /** A cell that has not asked for this long has lost what was held for it. */
@@ -329,7 +331,7 @@ export class Cells {
     }
   }
   private async turnOf(id: string, slot: Slot): Promise<number> { return Math.max(slot.turn ?? 1, (await this.records()).turns?.[id] ?? 1); }
-  private fresh(at: string): boolean { return this.now() - Date.parse(at) <= FRESH_YES_MS; }
+  private fresh(at: string, within = FRESH_YES_MS): boolean { return this.now() - Date.parse(at) <= within; }
   /**
    * One question, with one answer however often it is asked. SEA-Forge is waited for only a moment; then the work waits, says so,
    * and the next turn looks again. No answer is never a yes. What it wants a person to decide is kept until somebody has.
@@ -363,7 +365,7 @@ export class Cells {
     }
     if ("refused" in said) { await forget(); return said; }
     if (mustBeFresh && hadCachedSaid) { await forget(); return { stale: true }; }
-    if (!this.fresh(said.allowed.at)) { await forget(); return { stale: true }; }
+    if (!this.fresh(said.allowed.at, mustBeFresh ? START_YES_MS : FRESH_YES_MS)) { await forget(); return { stale: true }; }
     await forget();
     return { allowed: { ...said.allowed, question: q } };
   }
@@ -939,7 +941,7 @@ function readAnswer(a: Input, receipt: Signed, name: string, wanted: Wanted): Sa
   const wrong = status === "done" ? wrongReferences(a, wanted) : undefined;
   if (wrong) return { refused: `the answer from ${name} cannot be accepted: ${wrong}`, receipt };
   return {
-    childId: wanted.caseId, status: status as Returned["status"], reason: String(a.reason ?? "").slice(0, 600), output: String(a.output ?? "").slice(0, 4_000), tokens: Number.isSafeInteger(a.tokens) && (a.tokens as number) > 0 ? (a.tokens as number) : 0,
+    childId: wanted.caseId, status: status as Returned["status"], ...(status === "done" && a.holds === true ? { holds: true as const } : {}), reason: String(a.reason ?? "").slice(0, 600), output: String(a.output ?? "").slice(0, 4_000), tokens: Number.isSafeInteger(a.tokens) && (a.tokens as number) > 0 ? (a.tokens as number) : 0,
     workers: Array.isArray(workers)
       ? workers
           .filter((w): w is string => typeof w === "string")

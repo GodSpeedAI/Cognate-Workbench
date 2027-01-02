@@ -267,6 +267,19 @@ describe("Standing responsibilities deterministic (service-free)", () => {
     expect(heldEnded?.why).toBe("ended");
   });
 
+  test("MAND-4: what ends between two steps of one look is not used for the second", async () => {
+    const h = makeInMemoryInstitutions(), team = await activateTeam(h, "Yard", machineManifest("yard-clock"), machineBindings);
+    await activateMandate(h, team);
+    const standing = h.institutions.standing, mayGo = standing.mayGo.bind(standing);
+    // The duty ends right after the first step was allowed, while the same look goes on.
+    standing.mayGo = async (...given) => { const held = await mayGo(...given); h.now += 400 * 86_400_000; return held; };
+    await h.cmd("mandate.observe", { source: "shop", type: "shelf.empty", eventId: "clock", facts: { shelf: "A", risk: "low", stock: 1 } });
+    await h.turn();
+    const [c] = (await h.cmd<{ cases: any[] }>("institution.read", { institutionId: team })).cases;
+    expect(c.steps.map((x: any) => x.status)).toEqual(["done", "pending"]);
+    expect(c.status).not.toBe("done");
+  });
+
   for (const how of ["expiry", "termination"] as const) {
     test(`MAND-4: after ${how} a case under way starts no further step, in this team or another, until a person allows it`, async () => {
       const h = makeInMemoryInstitutions();
