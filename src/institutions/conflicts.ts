@@ -3,7 +3,9 @@
 // so a new one meets the few that matter and never all of them. What is found is a fact about two records. It starts nothing:
 // an approved priority or rule settles it, or one person is asked, once.
 // What an agent says about it is only kept for that person.
+import { putRight } from "../experts/returned.ts";
 import { canonicalJson } from "../canonicalJson.ts";
+import type { Unsaid } from "../experts/returned.ts";
 import { text } from "../experts/state.ts";
 import { compare, parseCondition } from "./conditions.ts";
 import { identity, sha256, words } from "./manifest.ts";
@@ -143,6 +145,9 @@ export function isAuthorizedDecider(decider: Decider | null | undefined, binding
   return expected !== "" && actual === expected;
 }
 /** Whether two sides are answered for by one person: the same name, and not two accounts that happen to share it. */
+const NO_TEAM = "No team above both";
+/** What to do about a matter that nobody can answer. It names the team where it is undecided, which can be one above those it is about. */
+export const wayOut = (d: Pick<Decider, "institution"> | undefined): string => (!d || d.institution === NO_TEAM ? "let one person decide in each of these teams, or give them a team above both" : `let one person decide in ${d.institution}`);
 /** The one person these all are, with the account where any of them has it: a name alone cannot answer. Undefined where names differ, one is missing, or two accounts are known. */
 function onePerson(all: readonly Decider[]): Decider | undefined {
   const names = new Set(all.map((x) => low(x.holder))), accounts = new Set(all.flatMap((x) => (x.actorId ? [low(x.actorId)] : [])));
@@ -364,10 +369,10 @@ export class Conflicts {
       return { institution: x.title, institutionId: x.institutionId, role, holder: b?.participant ?? "", ...(b?.actorId ? { actorId: b.actorId } : {}) };
     };
     const subjects = new Set([subject].flat().map(low).filter(Boolean));
-    const nobody: Decider = { institution: one ? teams[0]!.title : "No team above both", role: "", holder: "" };
+    const tie = (...all: readonly Institution[]): Decider => ({ institution: all.map((i) => i.title).join(" and "), role: "", holder: "" }), nobody = one ? tie(teams[0]!) : { ...tie(), institution: NO_TEAM };
     // Whoever it is, it is one person in every role that qualifies. Where several people qualify it is none of them: the order things
     // are declared in decides nothing, and nobody with less of a say steps in for them. Only a step that is not there is passed over.
-    const pick = (i: Institution, roles: readonly string[]): Decider | undefined => (roles.length ? onePerson(roles.map((r) => as(i, r))) ?? nobody : undefined);
+    const pick = (i: Institution, roles: readonly string[]): Decider | undefined => (roles.length ? onePerson(roles.map((r) => as(i, r))) ?? tie(i) : undefined);
     const of = (i: Institution, kind: string, which: (s: Manifest["interactions"][number]) => boolean = () => true) => pick(i, i.manifest.interactions.filter((s) => s.kind === kind && personBound(i, s.performed_by) && which(s)).map((s) => s.performed_by));
     const right = (i: Institution) => of(i, "decision", (s) => subjects.has(low(s.id)) || subjects.has(low(s.resource)));
     const head = (i: Institution) => of(i, "decision") ?? of(i, "settlement");
@@ -375,7 +380,7 @@ export class Conflicts {
     // In one team: whoever decides, or else settles, or else answers for the duty it is about, or else its only person.
     const answers = (i: Institution) => head(i) ?? (accountable?.institutionId === i.institutionId && personBound(i, accountable.role) ? pick(i, [accountable.role]) : undefined) ?? only(i);
     // The nearest teams above come first. Several that are equally near count together, as several roles of one team do.
-    const together = (level: readonly Institution[], who: (i: Institution) => Decider | undefined) => { const all = level.flatMap((i) => who(i) ?? []); return all.length ? onePerson(all) ?? nobody : undefined; };
+    const together = (level: readonly Institution[], who: (i: Institution) => Decider | undefined) => { const all = level.flatMap((i) => who(i) ?? []); return all.length ? onePerson(all) ?? tie(...level.filter(who)) : undefined; };
     for (const level of [...over, ...(one ? [teams.slice(0, 1)] : [])]) { const d = together(level, right); if (d) return d; }
     const top = one || !over[0] ? undefined : together(over[0], head);
     if (top) return top;
@@ -531,21 +536,58 @@ export class Conflicts {
     }
   }
 
-  /** What an Expert said in its return. It is kept with its evidence and how sure it was, and becomes a question. It never acts. */
-  async heard(tenant: string, raw: Record<string, unknown>, by: { readonly record: Institution; readonly c: InstitutionCase; readonly step: string; readonly holder: string }): Promise<void> {
+  /** Reads what an Expert said about its work and another's. The only reader: what is refused when it returns and what is taken up afterwards are the same. */
+  private async understood(tenant: string, raw: Record<string, unknown>, by: { readonly record: Institution; readonly c: InstitutionCase }) {
     const kind = raw.class as ConflictClass, subject = words(raw.subject, "The subject", 200), because = words(raw.because, "The reason", 1_000), certainty = raw.certainty;
     if (!CLASSES.includes(kind)) throw new Error("That is no kind of conflict");
     if (typeof certainty !== "number" || !(certainty >= 0 && certainty <= 1)) throw new Error("Say how sure you are, from 0 to 1");
     const cited = [...new Set((Array.isArray(raw.evidence) ? raw.evidence : []).slice(0, 20).map(String))], real: string[] = [];
     for (const id of cited) if ((await this.institutions.read<InstitutionCase>(tenant, caseThread(id.slice(0, 100)))).record) real.push(id);
-    if (!real.length) throw new Error("It names no case on record");
+    if (!real.length) throw new Error(`It names no case on record. Put the ids of the cases that show it in evidence; the one you work in is ${by.c.caseId}`);
     const mine = by.c.origin?.kind === "mandate" ? await this.duty(tenant, by.c.origin.id) : undefined, named = raw.with === undefined ? undefined : text(raw.with, "with", 200);
     const them = named ? await this.duty(tenant, named) : undefined, team = named && !them ? (await this.institutions.read<Institution>(tenant, institutionThread(named))).record : undefined;
     const party = async (m: Mandate): Promise<Party> => ({ kind: "duty", id: m.mandateId, title: m.terms.title, institution: (await this.there(tenant, m.institutionId)).title });
     const between: Party[] = [mine ? await party(mine) : { kind: "team", id: by.record.institutionId, title: by.record.title, institution: by.record.title }, ...(them ? [await party(them)] : team ? [{ kind: "team" as const, id: team.institutionId, title: team.title, institution: team.title }] : [])];
     if (named && !them && !team) throw new Error("It names no standing responsibility and no team that is on record");
     const said: Said = { by: between[0]!.id, position: raw.position === "yield" || raw.position === "insist" ? raw.position : null, words: because, at: this.standing.iso() };
-    const f: Found = { class: kind, between, subject, because, evidence: real }, exact = await this.institutions.read<Conflict>(tenant, conflictThread(idOf(f)));
+    return { f: { class: kind, between, subject, because, evidence: real } as Found, said, them, certainty, subject, real };
+  }
+  /**
+   * What a report leaves open, asked while whoever wrote it is still there to put it right. What it says about its
+   * work and another team's has to be readable, and a duty of another team that it names has to be either in `conflict` or in
+   * `unaffected`: in the words of a report alone, the other team never hears of it.
+   */
+  async unheard(tenant: string, by: { readonly record: Institution; readonly c: InstitutionCase; readonly checks: boolean }, said: { readonly words: readonly string[]; readonly conflicts: readonly Record<string, unknown>[]; readonly settled: readonly string[]; readonly raised: readonly Record<string, unknown>[] }): Promise<Unsaid | undefined> {
+    const readable: Record<string, unknown>[] = [], tell: string[] = [], notes: string[] = [], unread: { readonly raw: Record<string, unknown>; readonly why: string }[] = [];
+    for (const raw of said.conflicts) {
+      try { await this.understood(tenant, raw, by); readable.push(raw); }
+      catch (error) { if (!(error instanceof Error) || error.message === "stopped") throw error; unread.push({ raw, why: error.message }); }
+    }
+    // Only the same said again in a way that can be read puts it right. What others said, or it said elsewhere, does not.
+    for (const { raw, why } of unread) {
+      if (putRight(raw, readable)) continue;
+      tell.push(`What you say in conflict cannot be taken up: ${why}`);
+      notes.push(`It said that its work meets another team's, and that could not be taken up: ${why}. It said: ${JSON.stringify(raw).slice(0, 2_000)}`);
+    }
+    const done = (): Unsaid | undefined => (tell.length ? { tell: tell.join(". "), notes } : undefined);
+    if (by.checks) return done(); // Whoever checks repeats what it was given to check.
+    const taken: string[] = [];
+    for (const raw of said.raised) if (typeof raw.with === "string") try { await this.understood(tenant, raw, by); taken.push(raw.with); }
+    catch (error) { if (!(error instanceof Error) || error.message === "stopped") throw error; } // The other team never hears of that one.
+    const known = new Set([...said.settled, ...taken, ...said.conflicts.flatMap((x) => (typeof x.with === "string" ? [x.with] : [])), ...(by.c.origin?.kind === "mandate" ? by.c.origin.chain : [])].map(low)), named: string[] = [];
+    for (const id of new Set(said.words.join("\n").match(/mandate-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/g) ?? [])) {
+      const m = known.has(id) ? undefined : await this.duty(tenant, id);
+      if (m?.status === "active" && m.institutionId !== by.record.institutionId && !known.has(low(m.institutionId))) named.push(`${id} (${m.terms.title}, of ${(await this.there(tenant, m.institutionId)).title})`);
+    }
+    if (named.length) {
+      tell.push(`Your report names what other teams look after: ${named.join("; ")}. They do not read your report. If your work and theirs meet, say how in conflict, or in conflicts for several, and they are told. If it does not, put the id in unaffected`);
+      notes.push(`It names what other teams look after and does not say whether its work meets theirs: ${named.join("; ")}`);
+    }
+    return done();
+  }
+  /** What an Expert said in its return. It is kept with its evidence and how sure it was, and becomes a question. It never acts. */
+  async heard(tenant: string, raw: Record<string, unknown>, by: { readonly record: Institution; readonly c: InstitutionCase; readonly step: string; readonly holder: string }): Promise<void> {
+    const { f, said, them, certainty, subject, real } = await this.understood(tenant, raw, by), exact = await this.institutions.read<Conflict>(tenant, conflictThread(idOf(f)));
     const open = !exact.record || exact.record.status === "gone" ? await this.sameQuestion(tenant, f) : undefined, got = open ? await this.institutions.read<Conflict>(tenant, conflictThread(open)) : exact;
     if (!got.record || got.record.status === "gone") { await this.raise(tenant, f, { standing: "inferred", certainty, said }); if (them && said.position) await this.standing.tell(tenant, [them.mandateId], idOf(f)); return; }
     const c = got.record;

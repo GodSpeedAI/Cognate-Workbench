@@ -17,7 +17,7 @@ import { review } from "./burden.ts";
 import { sendKey } from "./cells.ts";
 import { Changes, ALLOWS, type Allow } from "./changes.ts";
 import { compare, parseCondition } from "./conditions.ts";
-import { reworded, bindingsOf, Conflicts, type Decider, goesAhead, holderOf, idOf, isAuthorizedDecider, isTime, readable, type Effect, type Reliance, type Window } from "./conflicts.ts";
+import { reworded, bindingsOf, Conflicts, type Decider, goesAhead, holderOf, wayOut, idOf, isAuthorizedDecider, isTime, readable, type Effect, type Reliance, type Window } from "./conflicts.ts";
 import { identity, readFacts, sha256, words } from "./manifest.ts";
 import { caseAcceptanceState, casePermissionState, type CaseSettlementState } from "../domain/workStates.ts";
 import { decisionDigest, MAX_CHAIN, tokensOf, type InstitutionsService } from "./service.ts";
@@ -1278,7 +1278,7 @@ export class StandingWork {
       if (i.kind !== "conflict" && i.kind !== "resource") return i;
       const d = i.decider, team = d?.holder && d.institutionId ? (await this.institutions.read<Institution>(tenant, institutionThread(d.institutionId))).record : undefined;
       const may = d?.holder && team && (viewer === undefined || isAuthorizedDecider(d, bindingsOf(team), viewer));
-      return may ? i : { ...i, choices: [], recommend: null, ifNothing: `${i.ifNothing}. ${d?.holder ? `Only ${d.holder} (${d.role}, ${d.institution}) may answer, and you are not signed in as that person. If you are ${d.holder}, give the role your account` : "Nobody answers for every side: let one person decide in each of these teams, or give them a team above both"}` };
+      return may ? i : { ...i, choices: [], recommend: null, ifNothing: `${i.ifNothing}. ${d?.holder ? `Only ${d.holder} (${d.role}, ${d.institution}) may answer, and you are not signed in as that person. If you are ${d.holder}, give the role your account` : `Nobody can answer alone: ${wayOut(d)}`}` };
     }));
     return { items: items.sort((a, b) => a.at.localeCompare(b.at)) };
   }

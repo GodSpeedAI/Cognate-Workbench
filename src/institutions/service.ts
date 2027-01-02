@@ -10,6 +10,7 @@ import { canonicalJson } from "../canonicalJson.ts";
 import { progress, partsIn, isGroup, type Arrangement, type Part } from "../experts/arrangement.ts";
 import { json, text } from "../experts/state.ts";
 import { stepsGiven, type ExpertsService } from "../experts/service.ts";
+import { raisedIn } from "../experts/returned.ts";
 import { isUnfinished, type Assignment, type ExpertState } from "../experts/types.ts";
 import { createRuntimeMutex } from "../workbench/runtimeMutex.ts";
 import { INSTITUTION_CAPABILITY_ANCHORS } from "../../domain/index.ts";
@@ -214,6 +215,11 @@ export class InstitutionsService {
     };
     // A stage gives its steps out one after another. Each one is asked about as it goes, and goes by the terms in force then.
     this.experts.mayDispatch = async (tenant, ref) => this.standing.dispatch(tenant, ref.caseId, ref.mandateId);
+    this.experts.mayReturn = async (tenant, given) => {
+      // The work of a case carries its id. Anything else, as work done for another machine, is no case of this organization.
+      const c = (await this.read<InstitutionCase>(tenant, caseThread(given.root.replace(/-s\d+-t\d+$/, "")))).record;
+      return c ? this.standing.conflicts.unheard(tenant, { record: (await this.institution(tenant, c.institutionId)).record, c, checks: given.checks }, given) : undefined;
+    };
   }
   /** One clock for a case and for whoever looks after it, so that what is late is late for both. */
   private now(): string { return this.standing.iso(); }
@@ -1255,19 +1261,20 @@ export class InstitutionsService {
     const checkers = new Set(checkersIn(item.arrangement!));
     const over = !isUnfinished(root);
     const why = root.handoff?.failures[0];
-    if (run && over && root.handoff && (root.handoff.proposal || root.handoff.conflict)) {
+    const raised = raisedIn(state.assignments, rootId, Object.keys(item.parts!));
+    if (run && over && (root.handoff?.proposal || raised.has(""))) {
       run.offer = {
         assignmentId: root.id,
         holder: state.experts[root.expertId]?.name ?? root.expertId,
-        ...(root.handoff.proposal ? { proposal: root.handoff.proposal } : {}),
-        ...(root.handoff.conflict ? { conflict: root.handoff.conflict } : {}),
+        ...(root.handoff?.proposal ? { proposal: root.handoff.proposal } : {}),
+        ...raised.get(""),
       };
     }
     for (const [part, id] of Object.entries(item.parts!)) {
       const a = given.findLast((x) => x.stepId?.split("/").at(-1) === part);
       if (!a) { c.steps[id] = { ...c.steps[id]!, status: over ? "failed" : "pending" }; continue; }
       // A check is done only when it said the work holds.
-      const ok = a.handoff?.disposition === "result" && (checkers.has(part) ? a.verdict === "holds" : a.verdict !== "fails") && !!a.handoff.output?.trim(), offer = a.handoff && (a.handoff.proposal || a.handoff.conflict) ? { ...(a.handoff.proposal ? { proposal: a.handoff.proposal } : {}), ...(a.handoff.conflict ? { conflict: a.handoff.conflict } : {}) } : undefined;
+      const ok = a.handoff?.disposition === "result" && (checkers.has(part) ? a.verdict === "holds" : a.verdict !== "fails") && !!a.handoff.output?.trim(), offer = a.handoff?.proposal || raised.has(part) ? { ...(a.handoff?.proposal ? { proposal: a.handoff.proposal } : {}), ...raised.get(part) } : undefined;
       c.steps[id] = {
         ...c.steps[id]!, status: isUnfinished(a) || (ok && !over) ? "working" : ok ? "done" : "failed", assignmentId: a.id,
         output: (a.handoff?.output ?? "").slice(0, MAX_OUTPUT), verdict: a.verdict ?? null, ...(offer ? { offer } : {}), ...(await this.timing(tenant, a)),

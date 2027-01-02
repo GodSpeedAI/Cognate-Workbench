@@ -71,7 +71,7 @@ export interface CaseStep {
   /** Everyone who had a hand in it, kept when the case went to other holders. From then on this counts, not who holds the role. */
   did?: readonly string[];
   /** What the Expert that did it wants looked at. Read once, by its name, and never acted on as it stands. */
-  offer?: { readonly proposal?: Record<string, unknown>; readonly conflict?: Record<string, unknown> };
+  offer?: { readonly proposal?: Record<string, unknown>; readonly conflict?: Record<string, unknown>; readonly conflicts?: Record<string, unknown>[] };
   /** The time agreed for it had run out, and that was told once. */
   late?: string; /** A team that listens for it took it up, so nobody is asked. */ told?: true;
   /** From when its time counts, when a person gave it the same time again. */
@@ -95,7 +95,7 @@ export interface InstitutionCase {
   steps: Record<string, CaseStep>;
   /** The Team run that carries each stage, by its place in the plan. */
   /** What a stage was given out with. The message is kept until the hand-over is on record, so asking again asks the same. */
-  runs: Record<string, { try: number; message?: string; assignmentId?: string; /** The Team has it now, whatever its single steps say. */ out?: true; childId?: string; /** Given to another team. */ elsewhere?: true; /** What it was asked with, so that asking again asks the same. */ facts?: Facts; /** The cell that was chosen for it. */ cell?: string; /** The team chosen for it, where the role is held by whichever team can. */ to?: string; /** What the Team's coordinator asked for in its own return. Read once, by its name. */ offer?: { readonly assignmentId: string; readonly holder: string; readonly proposal?: Record<string, unknown>; readonly conflict?: Record<string, unknown> } }>;
+  runs: Record<string, { try: number; message?: string; assignmentId?: string; /** The Team has it now, whatever its single steps say. */ out?: true; childId?: string; /** Given to another team. */ elsewhere?: true; /** What it was asked with, so that asking again asks the same. */ facts?: Facts; /** The cell that was chosen for it. */ cell?: string; /** The team chosen for it, where the role is held by whichever team can. */ to?: string; /** What the Team's coordinator asked for in its own return. Read once, by its name. */ offer?: { readonly assignmentId: string; readonly holder: string; readonly proposal?: Record<string, unknown>; readonly conflict?: Record<string, unknown>; readonly conflicts?: Record<string, unknown>[] } }>;
   readonly origin?: Origin;
   /** What it was to pay when another team's case handed over its own facts. That was allowed there. 0 when an Expert asked for it in its own words. */
   readonly handed?: number;

@@ -456,6 +456,8 @@ describe("TWIN-3, TWIN-4, TWIN-5: mandatory standings, human/orchestrator simula
         expect(found.teams.map((t: Any) => t.id)).toEqual([A]);
         expect(found.note).toBeUndefined();
         // Words nobody uses: an empty organization would be a false answer. All of it is shown, and that they were not found is said.
+        // The name of a field is in every team and says nothing about any; a word with combining marks is one word.
+        for (const about of ["alpha interactions performed_by", "वित्त"]) expect((await agentCall("as-permitted", { about })).note).toBeDefined();
         const none = await agentCall("as-permitted", { about: "organization.read entries" });
         expect(none.note).toContain("organization.read entries");
         expect(none.teams).toHaveLength(everyone);

@@ -22,6 +22,8 @@ export function canAgentReadOrganizationOverview(input: {
   return { allowed: true };
 }
 const PAGE = 50, CASES = 20;
+/** What is said in it, without the names of its fields: those are in every team. */
+const valuesIn = (x: unknown): string[] => (x === null || x === undefined ? [] : typeof x === "object" ? Object.values(x).flatMap(valuesIn) : [String(x)]);
 
 const AT_WORK = 12, PER_TEAM = 3, SHOWN = 240;
 const short = (x: string): string => (x.length > SHOWN ? `${x.slice(0, SHOWN)}…` : x);
@@ -39,7 +41,7 @@ export function atWork(i: Pick<Institution, "institutionId" | "title" | "manifes
 }
 
 export async function overview(standing: StandingWork, tenant: string, input: Record<string, unknown>, own?: string) {
-  const s = standing.institutions, about = typeof input.about === "string" ? [...new Set(input.about.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])] : [], after = typeof input.after === "string" ? input.after : "";
+  const s = standing.institutions, about = typeof input.about === "string" ? [...new Set(input.about.toLowerCase().match(/[\p{L}\p{N}][\p{L}\p{N}\p{M}]*/gu) ?? [])] : [], after = typeof input.after === "string" ? input.after : "";
   const work = await standing.work(tenant), openEntries = Object.entries(work.open).map(([caseId, o]) => ({ caseId, ...o }));
   const onNow = async (i: Institution) => atWork(i, (await Promise.all(openEntries.filter((o) => o.institutionId === i.institutionId && o.mandateId && o.status !== "stopped").slice(-CASES).map(async (o) => (await s.read<InstitutionCase>(tenant, caseThread(o.caseId))).record))).flatMap((c) => c ?? []));
   const ids = await s.registryIds(tenant), from = after ? ids.indexOf(after) + 1 : 0, teams: Institution[] = [];
@@ -49,7 +51,7 @@ export async function overview(standing: StandingWork, tenant: string, input: Re
     const i = (await s.read<Institution>(tenant, institutionThread(id))).record;
     if (!i || i.status !== "active") continue;
     // Each word, wherever it stands in what the team is, looks after and is on now.
-    if (about.length) { const said = JSON.stringify([i.title, i.manifest.roles, i.manifest.interactions, (await dutiesOf(id)).map((m) => m.terms), await onNow(i)]).toLowerCase(); if (!about.every((w) => said.includes(w))) continue; }
+    if (about.length) { const said = valuesIn([i.title, i.manifest.roles, i.manifest.interactions, (await dutiesOf(id)).map((m) => m.terms), await onNow(i)]).join("\n").toLowerCase(); if (!about.every((w) => said.includes(w))) continue; }
     if (teams.length === PAGE) { more = teams.at(-1)!.institutionId; break; }
     teams.push(i);
   }

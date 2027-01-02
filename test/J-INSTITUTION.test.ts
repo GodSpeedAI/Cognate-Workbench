@@ -61,7 +61,7 @@ test("J-INSTITUTION: propose makes nothing; a case goes through program, Team, p
     for (const id of active.expertIds.slice(1)) expect(state.experts[id]!.definition.tools).toEqual([]);
 
     const { caseId } = await go(app, "institution.open_case", { institutionId, facts: { lot: "L1", risk: "low" }, text: "Check lot L1", doneWhen: "A value was measured" });
-    await waitForState(app, (s) => Object.values(s.assignments).some((a) => !a.parentId && !!a.handoff), "the first stage", 30_000);
+    await waitForState(app, (s) => Object.values(s.assignments).some((a) => !a.parentId && !!a.handoff && !["queued", "running", "waiting"].includes(a.status)), "the first stage", 30_000);
     await app.restart();
     const moved = await moveOn(app, institutionId, caseId);
     expect([moved.status, moved.reason]).toEqual(["waiting", "Waiting for you: Mara to do approve"]);
@@ -103,6 +103,23 @@ test("J-INSTITUTION: a failed check stops the case and it can be tried again; a 
     expect((await moveOn(app, institutionId, caseId)).status).toBe("waiting");
     expect((await decide(app, { institutionId, caseId, interaction: "settle", decision: "refused", note: "No" })).status).toBe("stopped");
     expect((await go(app, "institution.advance", { institutionId, caseId })).status).toBe("waiting");
+  });
+}, 90_000);
+
+test("J-INSTITUTION: a checker that first says it holds and then takes it back stops the case, also when it calls that abstaining", async () => {
+  const w = world({ now: "holds" }); let told = 0;
+  await withExpertApp(async (route, request) => {
+    // Its first answer is on record; the next one takes it back.
+    if (!JSON.stringify(request).includes("You check that work") || !request.messages.some((m) => m.role === "tool")) return w.responder(route, request);
+    told++;
+    return request.messages.filter((m) => m.role === "tool").length > 1 ? say("That is all.") : call("expert_return", { disposition: "abstained", output: "It does not hold after all.", verdict: "fails" });
+  }, async (app) => {
+    w.attach(app);
+    const institutionId = await found(app), { caseId } = await go(app, "institution.open_case", { institutionId, facts: { lot: "L3" }, text: "Check lot L3" });
+    const view = await moveOn(app, institutionId, caseId);
+    expect(told).toBeGreaterThan(0);
+    expect(view.status).toBe("stopped");
+    expect(view.reason).toContain("check did not pass: Looked.");
   });
 }, 90_000);
 
@@ -196,7 +213,7 @@ test("J-INSTITUTION: the version a person is shown is the one their answer is ch
     await go(app, "institution.activate", { institutionId: inst, expectedDigest: proposed.digest });
     await go(app, "institution.open_case", { institutionId: inst, facts: { lot: "L1" }, text: "Lot L1" });
     const read = async () => (await go(app, "institution.read", { institutionId: inst })).cases[0], at = (c: Any, id: string) => c.steps.find((s: Any) => s.interaction === id);
-    await waitForState(app, (s) => Object.values(s.assignments).some((a) => !a.parentId && !!a.handoff), "the inspection", 30_000);
+    await waitForState(app, (s) => Object.values(s.assignments).some((a) => !a.parentId && !!a.handoff && !["queued", "running", "waiting"].includes(a.status)), "the inspection", 30_000);
     // The inspection is over, and nobody has moved the case since: it is shown, and not yet kept.
     const c = await read();
     expect([at(c, "inspect").status, at(c, "sign").status]).toEqual(["done", "waiting"]);

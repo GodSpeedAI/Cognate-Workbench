@@ -9,7 +9,8 @@ import { canonicalJson } from "../canonicalJson.ts";
 import { burden, type Burden } from "./burden.ts";
 import { offConcern } from "./concern.ts";
 import { compare, parseCondition } from "./conditions.ts";
-import { bindingsOf, effectsOf, holderOf, isAuthorizedDecider, reliesOf, type Decider } from "./conflicts.ts";
+import { conflictsOf, type Handoff } from "../experts/types.ts";
+import { bindingsOf, effectsOf, holderOf, isAuthorizedDecider, reliesOf, wayOut, type Decider } from "./conflicts.ts";
 import { sha256, words } from "./manifest.ts";
 import { factsOf, type AttentionItem, type Mandate, type StandingWork, type Terms, type Watch } from "./mandates.ts";
 import { compilePlan } from "./plan.ts";
@@ -148,12 +149,15 @@ export class Changes {
     if (canonicalJson(got.record ?? null) !== canonicalJson(c)) await this.institutions.write(tenant, changeThread(c.id), c, got.version);
   }
 
+  private async heard(tenant: string, offer: Pick<Handoff, "conflict" | "conflicts"> | undefined, by: { readonly record: Institution; readonly c: InstitutionCase; readonly step: string; readonly holder: string }): Promise<void> {
+    for (const conflict of conflictsOf(offer)) try { await this.standing.conflicts.heard(tenant, conflict, by); }
+    // It stays on the step as it was said. A model that got it wrong must not stop the case.
+    catch (error) { if (!(error instanceof Error) || error.message === "stopped") throw error; console.warn(`[standing] ${by.c.caseId}/${by.step}: a conflict was not taken up: ${error.message}`); }
+  }
   /** What an Expert's return asked for, read once however often the case is looked at. */
   async take(tenant: string, record: Institution, c: InstitutionCase, step: string): Promise<void> {
     const s = c.steps[step]!, i = record.manifest.interactions.find((x) => x.id === step)!, holder = record.revisions.find((r) => r.revision === c.revision)!.bindings.find((b) => b.role === i.performed_by)!.participant;
-    if (s.offer?.conflict) try { await this.standing.conflicts.heard(tenant, s.offer.conflict, { record, c, step, holder }); }
-    // It stays on the step as it was said. A model that got it wrong must not stop the case.
-    catch (error) { if (!(error instanceof Error) || error.message === "stopped") throw error; console.warn(`[standing] ${c.caseId}/${step}: a conflict was not taken up: ${error.message}`); }
+    await this.heard(tenant, s.offer, { record, c, step, holder });
     if (s.offer?.proposal) await this.propose(tenant, `change-${hash({ case: c.caseId, step, assignment: s.assignmentId ?? null })}`, s.offer.proposal, { record, c, step, holder });
   }
 
@@ -163,11 +167,10 @@ export class Changes {
     record: Institution,
     c: InstitutionCase,
     stage: string,
-    offer: { readonly assignmentId: string; readonly holder: string; readonly proposal?: Record<string, unknown>; readonly conflict?: Record<string, unknown> },
+    offer: { readonly assignmentId: string; readonly holder: string; readonly proposal?: Record<string, unknown>; readonly conflict?: Record<string, unknown>; readonly conflicts?: Record<string, unknown>[] },
   ): Promise<void> {
     const step = `stage:${stage}`;
-    if (offer.conflict) try { await this.standing.conflicts.heard(tenant, offer.conflict, { record, c, step, holder: offer.holder }); }
-    catch (error) { if (!(error instanceof Error) || error.message === "stopped") throw error; console.warn(`[standing] ${c.caseId}/${step}: a conflict was not taken up: ${error.message}`); }
+    await this.heard(tenant, offer, { record, c, step, holder: offer.holder });
     if (offer.proposal) await this.propose(tenant, `change-${hash({ case: c.caseId, step, assignment: offer.assignmentId })}`, offer.proposal, { record, c, step, holder: offer.holder });
   }
 
@@ -690,7 +693,7 @@ export class Changes {
     const [title, asks, then] = c.outcome === "case-there" ? [what[c.kind][0], `Ask ${c.answers!.teamsAble.value[0]!.title} once instead?`, "One case is opened there. No standing responsibility is made"] : one ? [what[c.kind][0], "Do it once instead?", "One case is opened. No standing responsibility is made"] : what[c.kind];
     return {
       id: `change:${c.id}`, kind: "change", at: c.at, since: c.at, title, asks, because: [c.reason, ...(conditionsIn(c.terms).length ? [`The new condition: ${conditionsIn(c.terms).join(", or ")}`] : []), ...(c.still ? [`${c.still.cases} of the ${c.still.of} cases it cites would have started all the same`] : []), ...(c.because ? [c.because] : [])].map((x) => x.replace(/\.$/, "")).join(". "), institutionId: c.by.institution, institution: c.by.title, worldRef: (await this.there(tenant, c.by.institution))?.worldRef ?? "", mandateId: c.target?.id.startsWith("mandate-") ? c.target.id : null, caseId: c.by.case, step: c.by.step, role: d.role || null, facts: {},
-      who: { institution: d.institution, holder: d.holder }, stake: c.answers?.standingCheaper.because ?? "How this team works", ifNothing: d.holder ? "Nothing changes" : `Nothing changes. Nobody can answer alone: let one person decide in ${c.to ? "both teams, or give them a team above both" : d.institution}`, standing: "inferred", recommend: null,
+      who: { institution: d.institution, holder: d.holder }, stake: c.answers?.standingCheaper.because ?? "How this team works", ifNothing: d.holder ? "Nothing changes" : `Nothing changes. Nobody can answer alone: ${wayOut(d)}`, standing: "inferred", recommend: null,
       choices: !d.holder ? [] : [{ id: "approve", label: one ? "Open one case" : "Yes", then }, { id: "decline", label: "No", then: "Nothing changes, and it is not asked again for 30 days" }],
       evidence: c.evidence.map((e) => ({ step: e.caseId, by: c.by.holder, verdict: null, output: `${e.status}${e.at ? `, opened ${e.at.slice(0, 16).replace("T", " ")}` : ""}${e.shows && c.shows ? `, ${c.shows}` : ""}`, assignmentId: null })), digest: changeDigest(c),
       proposed: { kind: c.kind, target: c.target ?? null, to: c.to ?? null, terms: c.terms ?? null, answers: c.answers },

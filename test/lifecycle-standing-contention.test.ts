@@ -235,7 +235,7 @@ test("VER-1-04: conflicts.answer and resource decisions enforce current-binding 
     expect(resItem.who.institution).toBe("No team above both");
     // Nobody may decide: no choice is offered, and one that is sent all the same is refused.
     expect(resItem.choices).toEqual([]);
-    expect(resItem.ifNothing).toContain("Nobody answers for every side");
+    expect(resItem.ifNothing).toContain("Nobody can answer alone: let one person decide in each of these teams");
     for (const choice of ["first", "after"]) {
       await expect(
         l.institutions.standing.answer({ item: resItem.id, choice, expectedDigest: resItem.digest }, { tenant: "local", actor: { id: "operator", kind: "user" } } as never),

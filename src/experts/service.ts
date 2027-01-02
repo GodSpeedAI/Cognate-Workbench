@@ -15,7 +15,8 @@ import type { ModelMessage } from "@godspeedai/cognate-capabilities";
 import { EXPERT_CAPABILITY_ANCHORS } from "../../domain/index.ts";
 import { parseExpertBudget, type ExpertModelBudget } from "./economics.ts";
 import { decodeExpertCursor, encodeExpertCursor, EXPERT_PAGE_DEFAULT, pageExpertRows, selectConversationPage } from "./pagination.ts";
-import { EXPERT_AGENT, EXPERT_TOOLS, isUnfinished, type Assignment, type Conversation, type Dispatch, type Expert, type ExpertExecution, type ExpertMemory, type ExpertMessage, type ExpertState, type ExpertTool, type Handoff, type Team, isAgentToAgentMessage } from "./types.ts";
+import { ASKED, QUESTION, added, found, listed, saidOf, withOpen, wordsOf, workersOf, type Unsaid } from "./returned.ts";
+import { EXPERT_AGENT, EXPERT_TOOLS, conflictsOf, isUnfinished, type Assignment, type Conversation, type Dispatch, type Expert, type ExpertExecution, type ExpertMemory, type ExpertMessage, type ExpertState, type ExpertTool, type Handoff, type Team, isAgentToAgentMessage } from "./types.ts";
 import { ServiceError } from "@godspeedai/cognate-runtime-api";
 import { assertTeamInvariant, fingerprint, integer, json, mutateExperts, readExperts, readExpertsScope, readExpertRoot, restoreExperts, seedExperts, text, tools } from "./state.ts";
 import { stopAssignmentRun, stopAssignmentRuns } from "./stopRun.ts";
@@ -42,15 +43,8 @@ function team(state: ExpertState, id: unknown, runnable = false): Team {
   if (runnable && value.lifecycle !== "active") throw new Error("Activate the Team with exactly one Orchestrator before running work");
   return value;
 }
-/** A list as a model writes it: one line instead of a list, or "None" for an empty one. */
-const listed = (raw: unknown): string[] => (Array.isArray(raw) ? raw : [raw]).flatMap((x) => (typeof x === "string" && x.trim() && !/^(none|n\/a|nothing|no)\.?$/i.test(x.trim()) ? [x.trim()] : []));
-const MAX_OFFERED = 12_000;
-/** A proposal or a conflict in a typed return: kept as it was said, in bounds. What it asks for is read where the case is settled. */
-function offered(raw: unknown, field: string): Record<string, unknown> {
-  const o = json(record(raw)) as Record<string, unknown>;
-  if (JSON.stringify(o).length > MAX_OFFERED) throw new Error(`${field} is longer than ${MAX_OFFERED} characters. Say it shorter`);
-  return o;
-}
+/** A report is as long as it is. This only keeps a run from filling the store. */
+const MAX_REPORT = 400_000;
 function strings(raw: unknown, field: string, required = true): string[] {
   if (raw === undefined && !required) return [];
   if (!Array.isArray(raw) || (required && !raw.length) || raw.length > 50) throw new Error(`${field} must be a bounded list`);
@@ -149,6 +143,8 @@ export class ExpertsService {
   mayStaffTeam?: (tenant: string, teamId: string) => Promise<boolean>;
   /** Whether work bound to a standing duty may still be given out, and under which of its terms. Set by the institutions. */
   mayDispatch?: (tenant: string, mandate: { readonly mandateId: string; readonly caseId: string }) => Promise<Dispatch | undefined>;
+  /** What a return leaves open about other teams. It is taken either way. `root` is the work it is part of; `settled` is what this Expert said does not meet its work, `raised` what others in that work raised. Set by the institutions. */
+  mayReturn?: (tenant: string, given: { readonly root: string; readonly checks: boolean; readonly words: readonly string[]; readonly conflicts: readonly Record<string, unknown>[]; readonly settled: readonly string[]; readonly raised: readonly Record<string, unknown>[] }) => Promise<Unsaid | undefined>;
   constructor(readonly service: RuntimeService, readonly systemCaller: Caller) {}
   async unfinished(tenant: string): Promise<boolean> { return Object.values((await this.state(tenant)).assignments).some(isUnfinished); }
   /** Work that is being stopped because access was withdrawn, so that its record says that and not that a person cancelled it. */
@@ -585,15 +581,27 @@ export class ExpertsService {
         selectedRoute = named ? await this.withSavedAuth(ctx.tenant,named) : await this.defaultRoute(ctx.tenant);
       }
     }
+    let unsaid: Unsaid | undefined;
     if(capability==="team.handoff" && invoking){
       const events:StoredEvent[]=[];for await(const event of this.service.events(this.caller(ctx.tenant),{runId:ctx.runId}))events.push(event);
       const made=(id: string)=>events.some(e=>e.eventType==="run.artifact" && (e.payload as {artifactId?:string}).artifactId===id),seen=(ref: string)=>ref===ctx.runId || ref===`run:${ctx.runId}` || events.some(e=>e.eventId===ref);
-      const artifacts=listed(input.artifacts),evidence=listed(input.evidence);
+      // Read before anything is put in order, so that nothing it says is missed for its form or its length.
+      const written=wordsOf(input),artifacts=listed(input.artifacts),evidence=listed(input.evidence);
       for(const id of artifacts.filter(made))await this.service.getArtifact(this.caller(ctx.tenant),{artifactId:id});
       // Only a record is evidence. An Expert never sees the names of its records, so what it says in words is kept as words:
       // the work is not lost over it, and nobody can take it for proof.
       input={...input,artifacts:artifacts.filter(made),evidence:evidence.filter(seen),failures:listed(input.failures),followUp:listed(input.followUp),
-        uncertainties:listed(input.uncertainties),claims:[...artifacts.filter(x=>!made(x)),...evidence.filter(x=>!seen(x))].map(x=>x.slice(0,1000)).slice(0,50)};
+        uncertainties:listed(input.uncertainties),unaffected:listed(input.unaffected),claims:[...artifacts.filter(x=>!made(x)),...evidence.filter(x=>!seen(x))].map(x=>x.slice(0,12_000))};
+      if(this.mayReturn){
+        const workers=workersOf((await this.state(ctx.tenant)).assignments,invoking.id),root=workers.find(a=>!a.parentId)?.id ?? invoking.id,others=workers.filter(a=>a.id!==invoking.id);
+        // Of everything this run has said, not only of its last words.
+        const before=invoking.handoff?.runId===ctx.runId ? invoking.handoff:null;
+        unsaid=await this.mayReturn(ctx.tenant,{root,checks:!!invoking.reviews || !!invoking.execution.checks,
+          words:[written,wordsOf({...before})],
+          // What others say of their own work settles nothing for this one. What they raised does, if it can be taken up.
+          settled:[...listed(input.unaffected),...(before?.unaffected ?? [])],raised:others.flatMap(a=>conflictsOf(a.handoff)),
+          conflicts:[...conflictsOf(before),...conflictsOf(saidOf(input))]});
+      }
     }
     let independentlyObserved=false;
     if(capability==="team.review" && input.verdict==="accept"){
@@ -831,12 +839,14 @@ export class ExpertsService {
           if (a.teamId && !state.teams[a.teamId]?.members.some(m => m.expertId === a.expertId)) throw new Error("Former Team member may not submit a handoff");
           if (!["result","abstained","declined"].includes(String(input.disposition))) throw new Error("Unknown handoff disposition");
           // Evidence references must be actual records; free-text claims remain uncertainties.
-          const h: Handoff={assignmentId:a.id,expertId:a.expertId,runId:ctx.runId!,disposition:input.disposition as Handoff["disposition"],output:text(input.output,"output"),artifacts:strings(input.artifacts,"artifacts",false),evidence:strings(input.evidence,"evidence",false),uncertainties:strings(input.uncertainties,"uncertainties",false),failures:strings(input.failures,"failures",false),followUp:strings(input.followUp,"followUp",false),...(Array.isArray(input.claims) && input.claims.length ? {claims:strings(input.claims,"claims",false)}:{}),...(input.proposal===undefined ? {}:{proposal:offered(input.proposal,"proposal")}),...(input.conflict===undefined ? {}:{conflict:offered(input.conflict,"conflict")})};
-          if(a.stepId && a.reviews && h.disposition==="result"){
-            if(input.verdict!=="holds" && input.verdict!=="fails")throw new Error('You were asked to check work. Add verdict "holds" or "fails"');
-            a.verdict=input.verdict;
-          }
-          a.handoff=h;return {ok:true};
+          const {uncertainties:unread,...offers}=saidOf(input);
+          const h: Handoff={assignmentId:a.id,expertId:a.expertId,runId:ctx.runId!,disposition:input.disposition as Handoff["disposition"],output:text(input.output,"output",MAX_REPORT),artifacts:listed(input.artifacts),evidence:listed(input.evidence),uncertainties:[...listed(input.uncertainties),...unread],failures:listed(input.failures),followUp:listed(input.followUp),...(Array.isArray(input.claims) && input.claims.length ? {claims:listed(input.claims)}:{}),...offers,...(Array.isArray(input.unaffected) && input.unaffected.length ? {unaffected:listed(input.unaffected)}:{})};
+          const before=a.handoff?.runId===ctx.runId ? a.handoff:null;
+          if(a.stepId && a.reviews)a.verdict=found((before ?? h).disposition,before ? a.verdict ?? undefined:undefined,input.verdict);
+          a.handoff=withOpen(before ? added(before,h):h,unsaid?.notes ?? []);
+          // The report is taken. What it left open is asked beside it, twice at most.
+          if(!unsaid || (a.sentBack ?? 0)>=ASKED)return {ok:true};
+          a.sentBack=(a.sentBack ?? 0)+1;return {ok:true,question:`${QUESTION}. ${unsaid.tell}`};
         }
         case "team.message": {
           if (state.messages[id]) throw new Error("Message identity already exists");
@@ -932,7 +942,7 @@ export class ExpertsService {
           if(a.runId)a.follows=a.runId;
           // A retry runs the definition frozen for the step; refused when that is not the one the person was shown.
           if(input.expectedDefinition!==undefined && input.expectedDefinition!==frozenDefinition(a).digest)throw new Error(DEFINITION_CHANGED);
-          a.attempt++;a.status="queued";a.runId=null;a.handoff=null;a.reconciled=false;a.review=null;a.humanDecision=null;
+          a.attempt++;a.status="queued";a.runId=null;a.handoff=null;a.sentBack=0;a.reconciled=false;a.review=null;a.humanDecision=null;
           // The attempt this request made, so its sender can tell its own run from a later one.
           return {assignmentId:a.id,attempt:a.attempt};
         }
