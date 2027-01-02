@@ -15,12 +15,12 @@ export type Release = (route: { readonly providerId: string; readonly baseURL: s
 
 /**
  * An address outside this machine that is not encrypted is another place than the encrypted one of the same name: `http:api.example.com`.
- * An address on this machine is not where the material ends up when what answers there passes it on, as a bridge or a local gateway
- * does. Such a one is told by the model which provider to use, so that provider is named too: `127.0.0.1:3199/openrouter`.
+ * An address on this machine, or one without encryption, may belong to a bridge or a local gateway, which is not where the material
+ * ends up. The model tells such a one which provider to use, so that provider is named too: `127.0.0.1:3199/openrouter`.
  */
 export function releaseResource(material: Material, baseURL: string, model: string): string {
-  const { protocol, host, hostname } = new URL(baseURL), here = /^(localhost|127\.\d+\.\d+\.\d+|\[::1\])$/.test(hostname), open = protocol !== "https:" && !here;
-  return `context.send:${material}:${open ? protocol : ""}${host}${here && model.includes("/") ? `/${model.slice(0, model.indexOf("/"))}` : ""}`;
+  const { protocol, host, hostname } = new URL(baseURL), here = /^(localhost|127\.\d+\.\d+\.\d+|\[::1\])$/.test(hostname), plain = protocol !== "https:";
+  return `context.send:${material}:${plain && !here ? protocol : ""}${host}${(plain || here) && model.includes("/") ? `/${model.slice(0, model.indexOf("/"))}` : ""}`;
 }
 
 export class ContextNotReleasedError extends Error {

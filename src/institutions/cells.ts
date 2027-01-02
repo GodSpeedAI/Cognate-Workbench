@@ -50,6 +50,8 @@ const SOON_MS = 1_500;
 export const FRESH_YES_MS = 5 * 60_000;
 /** What starts a step has to have been decided just before. Longer than one question is waited for, and no longer than it has to be. SEA-Forge is on this machine, so both read one clock. */
 const START_YES_MS = 10_000;
+/** With SEA-Forge switched off new work is refused. What was taken on before stands still: nothing of it starts, and it goes on when SEA-Forge is back. */
+const STANDS = "Nothing more is started: SEA-Forge, which decides about work between machines, is switched off here";
 /** What another cell offered is used for this long after it was heard. */
 const OFFER_MS = 5 * 60_000;
 /** A cell that has not asked for this long has lost what was held for it. */
@@ -341,8 +343,7 @@ export class Cells {
    */
   private async leave(asked: Question, turn: number, about: About, mustBeFresh = false, waitMs = SOON_MS): Promise<{ readonly allowed: Held } | { readonly refused: string } | { readonly waiting: string } | { readonly stale: true; readonly backoff?: number }> {
     const port = this.authority;
-    // Switched off is not out of reach: nobody will decide, so there is nothing to wait for.
-    if (!port) return { refused: OFF };
+    if (!port) return { waiting: STANDS };
     const q: Question = turn === 1 ? asked : { ...asked, id: `${asked.id}-${turn}` }, wait = (await this.records()).waits?.[q.id], before = wait?.q ?? this.#asked.get(q.id)?.q;
     const forget = async () => { this.#asked.delete(q.id); if (wait) await this.change((r) => { delete r.waits![q.id]; }); };
     // Asked before with something else in it. A yes to that is no yes to this.
@@ -472,6 +473,8 @@ export class Cells {
   async maySend(participant: string, ask: Ask, step: string, since: string, slot: Slot, about: Omit<About, "asks">, asker?: string): Promise<Awaited<ReturnType<Cells["use"]>> & { readonly unused?: true }> {
     const host = await this.host(participant), me = await this.key();
     if (!host) return { refused: LEFT };
+    // What was sent before may be under way there already. Anything else has not begun, and nobody will decide about it.
+    if (!this.authority && !slot.held) return { refused: OFF };
     if (host.expiresAt <= this.iso()) return { refused: `The permission to ask ${host.name} ran out on ${host.expiresAt.slice(0, 10)}. Renew it to go on` };
     const request = requestOf(ask as unknown as Input), expected = sentExpected(request, host.cellId);
     const criterion = buildEvaluationCriterion({ caseId: about.caseId ?? "", operation: "cell.work.send", revision: 1, expected, committedAt: since });
@@ -489,7 +492,7 @@ export class Cells {
   async ask(participant: string, ask: Ask, sent: Held, childId?: string): Promise<Said> {
     const host = await this.host(participant), key = said(participant, ask.requestId);
     if (!host) return { refused: LEFT };
-    if (!this.authority) return { refused: OFF };
+    if (!this.authority) return { waiting: STANDS };
     // Whether a permission that ran out still covers this is for the other cell to say: it knows what it had accepted in time.
     const at = this.#said.get(key) ?? { said: { waiting: `Asked ${host.name}` } as Said, next: 0, wait: 1_000, asking: false, shape: "", at: 0 };
     this.#said.set(key, at); at.at = this.now();
@@ -765,6 +768,7 @@ export class Cells {
     // It was taken on once and is not on record any more. It is said, and never quietly begun again.
     if (!there && typeof e.body.had === "string") return { childId: e.body.had, status: "closed", reason: "That cell has no record of it any more", output: "", tokens: 0, workers: [] };
     if (!there && (Object.values((await this.records()).guests).some((g) => g.cellId === e.from && g.lost?.includes(requestId)) || Object.values((await this.work()).open).some((o) => o.confirmed === true && o.cell === e.from && o.requestId === requestId))) throw new Refused("it took this on and lost its record of the case");
+    if (!there && !this.authority) throw new Refused("SEA-Forge, which decides about such work, is switched off there");
     if (!there && Object.values((await this.records()).guests).some((g) => g.cellId === e.from && g.dropped?.includes(requestId))) throw new Refused("it was given up by whoever asked");
     const { record, version } = await this.institutions.institution(this.tenant, guest.institutionId);
     if (e.body.institution !== undefined && e.body.institution !== record.title && e.body.institution !== guest.institutionId) throw new Refused("that permission is not for that team");

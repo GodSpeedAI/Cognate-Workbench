@@ -146,7 +146,7 @@ A model call hands material to somebody else. Before each one Workbench asks SEA
 `context.send:<material>:<host>`, and sends nothing without a plain allow. A refusal, no answer, or a rule
 that wants an approval all mean nothing leaves. `<host>` is the provider's address with its port, if it has one.
 An address outside this machine without encryption is written `http:<host>`, so a yes for the encrypted one does not cover it.
-An address on this machine may only pass the material on, as a bridge to several providers does. When the model is
+An address on this machine, or any without encryption, may only pass the material on, as a bridge to several providers does. When the model is
 named `<provider>/<model>`, the provider is part of the address: `context.send:workspace:127.0.0.1:3199/openrouter`.
 A yes for the bridge alone, or for another provider behind it, does not cover that.
 

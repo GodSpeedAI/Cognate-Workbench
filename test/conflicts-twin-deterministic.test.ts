@@ -105,6 +105,7 @@ describe("CONF-4 deterministic: what an Expert suspects needs evidence, stays a 
     const w = await between();
     await w.hear({ position: "insist" }); await w.hear({ because: "We give way", certainty: 0.8, position: "yield" });
     const all = await w.all();
+    expect(all[0]!.talk!.map((t) => t.position)).toEqual(["insist", "yield"]);
     expect(all.map((c) => [c.standing, c.status, c.certainty, c.holds])).toEqual([["inferred", "open", 0.65, undefined]]);
     for (const id of [w.a, w.b]) expect(JSON.stringify((await go(w.app, "mandate.list", {})).mandates.find((m: { mandateId: string }) => m.mandateId === id).against ?? {})).toBe("{}");
   });

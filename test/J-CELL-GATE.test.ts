@@ -2,6 +2,7 @@
 // around that which a reader of the code found. SEA-Forge is the one kept in memory; the apps, their stores and the line are real.
 import { expect, test } from "bun:test";
 import { Cells, serveCells } from "../src/institutions/cells.ts";
+import { openSecretStore } from "../src/secrets.ts";
 import type { ExpertTestApp } from "./expert-helpers.ts";
 import { handmade, host, shopModel, stepOf, two, until } from "./cell-helpers.ts";
 import { holds, manifest, step } from "./institution-fixtures.ts";
@@ -311,5 +312,33 @@ test("J-CELL-GATE: what the other machine says in its refusal decides nothing he
     const from = Date.now(); await until(async () => Date.now() - from > 9_000, turn);
     expect(await items(shop)).toEqual([]); expect(books.shop.allowed("cell.work.send")).toHaveLength(1);
     books.plant.up = true; await until(async () => (await items(plant)).length === 1, turn);
+  });
+}, 90_000);
+
+test("J-CELL-GATE: ARCH-3 with SEA-Forge switched off new work is refused on either side; what was taken on before stands still and goes on afterwards", async () => {
+  await two(async ({ shop, plant, wire, supplier, mine, turn, books }) => {
+    await fill(shop, mine, "before"); await until(async () => (await items(plant)).length === 1, turn);
+    const off = async (app: ExpertTestApp) => { // the same machine, without SEA-Forge
+      const { institutions } = loop(app); return institutions.cells = new Cells(institutions, (await openSecretStore(app.home)).store, "local", undefined);
+    };
+    const record = async () => (await caseIn(shop, (await casesOf(shop, mine))[0]!.caseId)), run = (await record()).runs["0"] as Any, sent = (await record()).permits["send:0:1"]!.held!, to = run.cell as string;
+    const ask = { requestId: "x:0:1", text: "Fill x", facts: { shelf: "x" }, doneWhen: [], chain: [] }, since = new Date().toISOString(), about = { title: "x", institutionId: mine, caseId: "x" } as never;
+    const here = await off(shop);
+    expect(await here.maySend(to, ask, "order", since, {}, about)).toEqual({ refused: expect.stringContaining("needs SEA-Forge") }); // new
+    expect(await here.maySend(to, ask, "order", since, { held: sent }, about)).toEqual({ waiting: expect.stringContaining("switched off") }); // may be there already
+    expect(await here.ask(to, ask, sent, run.childId)).toEqual({ waiting: expect.stringContaining("switched off") }); // taken on
+    await here.stop();
+    // The other side, asked while its own is off: it takes on nothing new, and keeps what it has.
+    const cells = await off(plant), server = serveCells(cells, 0), asked = books.plant.tried.length;
+    wire.state.target = server.port;
+    try {
+      await fill(shop, mine, "during");
+      await until(async () => (await casesOf(shop, mine)).some((c) => c.facts.shelf === "during" && c.status === "stopped" && /switched off there/.test(c.reason)), turn);
+      expect((await casesOf(plant, supplier)).map((c) => c.facts.shelf)).toEqual(["before"]);
+      expect(books.plant.tried.length).toBe(asked);
+    } finally { await server.stop(); await cells.stop(); wire.state.target = plant.app.cellPort!; }
+    expect((await casesOf(shop, mine)).find((c) => c.facts.shelf === "before")!.status).not.toBe("stopped");
+    await answer(plant, (await items(plant))[0]!, "done", "Full");
+    await until(async () => (await casesOf(shop, mine)).find((c) => c.facts.shelf === "before")!.steps[0].status === "done", turn);
   });
 }, 90_000);

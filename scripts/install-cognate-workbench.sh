@@ -40,5 +40,7 @@ sudo dpkg -i "$TMP/$DEB"
 REPORT="$(/usr/bin/cognate-workbench doctor || true)"
 echo "$REPORT" | head -12
 # The bundled pg0 is checked against the release manifest by doctor, which looks at it only when it is asked to use it.
-COGNATE_PG0_OPT_IN=1 /usr/bin/cognate-workbench doctor 2>/dev/null | grep -q '  ok  pg0 executable' || { echo "bundled pg0 could not be verified" >&2; exit 1; }
+# Kept first and read after: doctor also fails for other reasons than this one.
+PG0="$(COGNATE_PG0_OPT_IN=1 /usr/bin/cognate-workbench doctor 2>/dev/null || true)"
+grep -q '  ok  pg0 executable' <<<"$PG0" || { echo "bundled pg0 could not be verified" >&2; exit 1; }
 echo "installed. Start it with: cognate-workbench start   (then open http://127.0.0.1:3180)"

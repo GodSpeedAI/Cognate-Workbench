@@ -88,6 +88,7 @@ describe("PRIV-3: Deterministic provider and information-class release policy", 
     // What only passes it on is not the one who gets it: the provider behind it is named, and one is not the other.
     expect(releaseResource("workspace", "http://127.0.0.1:3199/v1", "openrouter/some/model:free")).toBe("context.send:workspace:127.0.0.1:3199/openrouter");
     expect(releaseResource("workspace", "http://127.0.0.1:3199/v1", "nvidia/some/model")).toBe("context.send:workspace:127.0.0.1:3199/nvidia");
+    for (const at of ["localhost.:3199", "0.0.0.0:3199", "[::ffff:127.0.0.1]:3199", "192.168.1.4:3199"]) expect(releaseResource("workspace", `http://${at}/v1`, "openrouter/x")).toEndWith("/openrouter");
     expect(releaseResource("workspace", "https://openrouter.ai/api/v1", "some/model")).toBe("context.send:workspace:openrouter.ai");
   });
 
