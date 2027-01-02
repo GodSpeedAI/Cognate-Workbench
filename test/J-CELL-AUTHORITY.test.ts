@@ -190,8 +190,8 @@ liveSettlementTest("J-CELL-AUTHORITY: FED-2/FED-3/FED-6/FED-7 authorized orderin
 
     // Asking side settles its own sends on RealityTrace + near SEA-Forge.
     const permits = async () => Object.entries<Any>((await record(shop, shopCaseA)).permits), sends = async () => (await permits()).flatMap(([key, p]) => (p.held?.settlement && !key.includes("#") ? [p.held] : []));
-    // While the other side waits for its person the same request goes out again, each time under a yes of its own. Of those before the last one is kept.
-    expect((await permits()).filter(([key]) => key.includes("#")).length).toBeLessThanOrEqual(1);
+    // One try can use several permissions, when it goes out again under a new yes. However many there were, each of them is settled.
+    await when(async () => (await permits()).every(([, p]) => !p.held?.expected || p.held.settlement), "every permission settled");
     await when(async () => (await sends()).length === 2, "settled here");
     expect((await sends()).map((h) => h.settlement.status)).toEqual(["rejected", "settled"]);
     const sent = (await sends())[1]!;

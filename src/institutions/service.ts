@@ -3,6 +3,7 @@
 // Nothing here runs on a timer: a case moves when a person calls it or records a decision, or, when a mandate, another
 // team or another cell opened it, when `StandingWork` looks after it. A stage starts when what it
 // declares it waits for is over, so several may be working or waiting at once.
+import { readsAs } from "../domain/worldRef.ts";
 import { randomUUID } from "node:crypto";
 import type { Component, HandlerContext, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import { canonicalJson } from "../canonicalJson.ts";
@@ -443,15 +444,18 @@ export class InstitutionsService {
     const manifest = readManifest(input.manifest);
     const bindings = readBindings(input.bindings, manifest);
     const plan = compilePlan(manifest, bindings);
+    // Whoever sends the model along has its digest worked out here as well, instead of being taken at their word.
+    const model = input.model as { file?: unknown; text?: unknown } | undefined;
+    if (model !== undefined) readsAs(manifest.world_ref, words(model?.file, "model.file", 110), typeof model.text === "string" ? model.text : "");
     if ((await this.registryCount(ctx.tenant)) >= MAX_INSTITUTIONS) throw new Error(`At most ${MAX_INSTITUTIONS} institutions can be kept`);
     const institutionId = `inst-${randomUUID()}`, manifestDigest = sha256(manifest);
     const record: Institution = {
-      schema: 1, institutionId, title, worldRef: manifest.world_ref, manifestDigest, manifest, status: "proposed", revision: 1,
+      schema: 1, institutionId, title, worldRef: manifest.world_ref, manifestDigest, manifest, modelRead: model !== undefined, status: "proposed", revision: 1,
       revisions: [{ revision: 1, bindings, items: plan.stages, at: this.now(), by: ctx.actor.id }], expertIds: [], teamIds: [], caseIds: [],
     };
     await this.write(ctx.tenant, institutionThread(institutionId), record, 0);
     await this.registerInstitution(ctx.tenant, institutionId);
-    return { institutionId, status: record.status, revision: 1, worldRef: record.worldRef, manifestDigest, digest: digestOf(manifestDigest, bindings), plan: this.planView(record, record.revisions[0]!, plan) };
+    return { institutionId, status: record.status, revision: 1, worldRef: record.worldRef, modelRead: record.modelRead, manifestDigest, digest: digestOf(manifestDigest, bindings), plan: this.planView(record, record.revisions[0]!, plan) };
   }
 
   private async activate(input: Input, ctx: HandlerContext) {

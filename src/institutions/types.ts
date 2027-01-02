@@ -47,6 +47,8 @@ export interface Revision { readonly revision: number; readonly bindings: readon
 export interface Institution {
   readonly schema: 1;
   readonly institutionId: string; title: string; readonly worldRef: string; manifestDigest: string; manifest: Manifest;
+  /** The model itself came along, and DomainForge here read it as the one `worldRef` names. */
+  readonly modelRead?: boolean;
   status: "proposed" | "active" | "retired";
   revision: number; revisions: Revision[];
   expertIds: string[]; teamIds: string[];
