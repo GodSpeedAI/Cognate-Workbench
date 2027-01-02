@@ -15,7 +15,6 @@ import type { Json } from "@godspeedai/cognate-events";
 import { InvocationFailedError, type AgentDefinition, type RunContext } from "@godspeedai/cognate-runtime-api";
 import type { ModelConfig } from "../components/providerRegistry.ts";
 import { MAX_TOOL_STEPS } from "../experts/definition.ts";
-import { NOT_TAKEN } from "../experts/types.ts";
 import { approvalDeniedToolResult, approvalGate } from "../domain/approvalGate.ts";
 import { allowedUnder, mayActUnder, refusedByAccess, sessionAccess } from "./accessGate.ts";
 import { withinTurn } from "../effectGate.ts";
@@ -866,7 +865,8 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
     // Message text is untrusted context only: this does not alter the Assignment's tools or mode.
     /** The steps of the Team's arrangement that are open, in words, as of the last look. */
     /** Its work is handed over. What it says after that is a closing word and replaces nothing. */
-    let handedOver = false;
+    /** What its report left open, as long as it can still say it. */
+    let handedOver = false, verdictGiven = false, question: string | undefined;
     let due: string | undefined, reminded = 0;
     const consumeExpertInbox = async (boundary: string, terminal = false): Promise<boolean> => {
       if (!expertExecution?.teamId || expertExecution.liveInbox !== true) return false;
@@ -968,21 +968,20 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
           messages.push({ role: "user", content: `The work is not finished, so this is not an answer yet. Open now: ${due}. Give it out with team_delegate.` });
           continue;
         }
-        if (expertExecution?.checks && reminded < 2 && step + 1 < maxSteps) {
+        if (expertExecution?.checks && !verdictGiven && reminded < 2 && step + 1 < maxSteps) {
           reminded++;
           messages.push({ role: "user", content: 'This is not an answer yet: you were asked to check work. Call expert_return with verdict "holds" or "fails", and name in output what you saw.' });
           continue;
         }
-        // Words alone are a return as well, and are taken the same way.
-        refusedWords: if (expertExecution && !handedOver && ofAnOrganization(expertExecution) && !expertExecution.checks && response.message.content?.trim()) {
-          try {
-            await ctx.invoke("team.handoff", { disposition: "result", output: response.message.content, evidence: [`run:${ctx.runId}`], assignmentId: expertExecution.assignmentId, requestId: `expert:${step}:said` } as unknown as Json);
-          } catch (error) {
-            // What was sent back is kept, so with no step left nothing is lost. Any other error is no question: then the words are the end, as they stand.
-            if (String(error).includes(NOT_TAKEN) && reminded < 2 && step + 1 < maxSteps) reminded++; else break refusedWords;
-            messages.push({ role: "user", content: `This is not taken yet. ${error instanceof Error ? error.message : String(error)}. Answer with expert_return.` });
-            continue;
-          }
+        // Words alone are a return as well, and are taken the same way. After a report only an open question is answered by them.
+        const words = response.message.content?.trim();
+        if (expertExecution && (!handedOver || question) && ofAnOrganization(expertExecution) && !expertExecution.checks && words) {
+          const out = await ctx.invoke("team.handoff", { disposition: "result", output: handedOver ? words.slice(0, 20_000) : words, evidence: [`run:${ctx.runId}`], assignmentId: expertExecution.assignmentId, requestId: `expert:${step}:said` } as unknown as Json)
+            // Words that cannot be taken as a report are the end of the run as they stand.
+            .catch(() => undefined) as { question?: string } | undefined;
+          handedOver ||= out !== undefined;
+          question = out?.question;
+          if (question && step + 1 < maxSteps) { messages.push({ role: "user", content: `${question}. Answer with expert_return.` }); continue; }
         }
         messages.pop();
         // J-TASK-expert-provenance: an Expert Assignment's completion is its own settlement path
@@ -1259,7 +1258,7 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
             const given = begun.get(call.id);
             if (given?.error) throw given.error;
             const out = (given?.out ?? await ctx.invoke(capability, capabilityInput as unknown as Json)) as unknown as Record<string, unknown>;
-            if (call.name === "expert_return") handedOver = true;
+            if (call.name === "expert_return") { handedOver = true; question = typeof out?.question === "string" ? out.question : undefined; verdictGiven ||= typeof (capabilityInput as Record<string, unknown>).verdict === "string"; }
             if (call.name === "team_delegate") {
               const assignmentId = out?.assignmentId;
               if (typeof assignmentId !== "string" || assignmentId.length === 0) {

@@ -4,7 +4,7 @@
 // an approved priority or rule settles it, or one person is asked, once.
 // What an agent says about it is only kept for that person.
 import { canonicalJson } from "../canonicalJson.ts";
-import type { Unsaid } from "../experts/service.ts";
+import type { Unsaid } from "../experts/returned.ts";
 import { text } from "../experts/state.ts";
 import { compare, parseCondition } from "./conditions.ts";
 import { identity, sha256, words } from "./manifest.ts";
@@ -557,12 +557,19 @@ export class Conflicts {
    * `unaffected`: in the words of a report alone, the other team never hears of it.
    */
   async unheard(tenant: string, by: { readonly record: Institution; readonly c: InstitutionCase; readonly checks: boolean }, said: { readonly words: readonly string[]; readonly conflicts: readonly Record<string, unknown>[]; readonly settled: readonly string[] }): Promise<Unsaid | undefined> {
-    const readable: Record<string, unknown>[] = [], tell: string[] = [], note: string[] = [];
+    const readable: Record<string, unknown>[] = [], tell: string[] = [], notes: string[] = [], unread: { readonly raw: Record<string, unknown>; readonly why: string }[] = [];
     for (const raw of said.conflicts) {
       try { await this.understood(tenant, raw, by); readable.push(raw); }
-      catch (error) { if (!(error instanceof Error) || error.message === "stopped") throw error; tell.push(`What you say in conflict cannot be taken up: ${error.message}`); note.push(`It said that its work meets another team's, and that could not be taken up: ${error.message}`); }
+      catch (error) { if (!(error instanceof Error) || error.message === "stopped") throw error; unread.push({ raw, why: error.message }); }
     }
-    const done = () => (tell.length ? { tell: tell.join(". "), note: note.join(". "), readable } : undefined);
+    // It was put right when the same is said again in a way that can be read, or when the two do not meet after all.
+    const same = (x: unknown, y: unknown) => typeof x === "string" && typeof y === "string" && !!x.trim() && low(x.trim()) === low(y.trim());
+    for (const { raw, why } of unread) {
+      if (readable.some((x) => same(x.with, raw.with) || (raw.with === undefined && same(x.subject, raw.subject))) || said.settled.some((x) => same(x, raw.with))) continue;
+      tell.push(`What you say in conflict cannot be taken up: ${why}`);
+      notes.push(`It said that its work meets another team's, and that could not be taken up: ${why}. It said: ${JSON.stringify(raw).slice(0, 2_000)}`);
+    }
+    const done = (): Unsaid | undefined => (tell.length ? { tell: tell.join(". "), notes } : undefined);
     if (by.checks) return done(); // Whoever checks repeats what it was given to check.
     const known = new Set([...said.settled, ...readable.flatMap((x) => (typeof x.with === "string" ? [x.with] : [])), ...(by.c.origin?.kind === "mandate" ? by.c.origin.chain : [])].map(low)), named: string[] = [];
     for (const id of new Set(said.words.join("\n").match(/mandate-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/g) ?? [])) {
@@ -571,7 +578,7 @@ export class Conflicts {
     }
     if (named.length) {
       tell.push(`Your report names what other teams look after: ${named.join("; ")}. They do not read your report. If your work and theirs meet, say how in conflict, or in conflicts for several, and they are told. If it does not, put the id in unaffected`);
-      note.push(`It names what other teams look after and does not say whether its work meets theirs: ${named.join("; ")}`);
+      notes.push(`It names what other teams look after and does not say whether its work meets theirs: ${named.join("; ")}`);
     }
     return done();
   }

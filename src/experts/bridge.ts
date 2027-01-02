@@ -129,11 +129,7 @@ export class ExpertCompletionBridge {
       if(result?.receipt && !handoff.artifacts.includes(result.receipt))handoff.artifacts.push(result.receipt);
       await this.experts.mutate(this.tenant,`return:${a.id}:${a.attempt}`,{runId:run.runId,status:run.status},s=>{
         const current=s.assignments[a.id]!;if(current.status==="cancelled" || current.attempt!==a.attempt)return {ok:true};
-        const kept=current.handoff ? null:current.unsaid;
-        // A report that was sent back is still the report: what the run ended with instead is not.
-        if(kept?.verdict)current.verdict=kept.verdict;
-        current.unsaid=null;
-        const finalHandoff=current.handoff ?? (kept ? {...kept.handoff,uncertainties:[...kept.handoff.uncertainties,kept.note]}:handoff);
+        const finalHandoff=current.handoff ?? handoff;
         finalHandoff.observedFailures=observedFailures;
         if(rlmChildren.length){
           finalHandoff.rlmChildren=rlmChildren;
@@ -169,7 +165,9 @@ export class ExpertCompletionBridge {
     await this.experts.mutate(this.tenant,`refused:${a.id}:${a.attempt}`,{reason},s=>{
       const current=s.assignments[a.id]!;if(!isUnfinished(current) || current.runId && current.runId!==a.runId || current.attempt!==a.attempt)return {ok:true};
       const text=said;
-      current.handoff={assignmentId:a.id,expertId:a.expertId,runId:current.runId ?? "",disposition:"failed",output:text,artifacts:[],evidence:[],uncertainties:[],failures:[reason],followUp:[]};
+      // What it already returned stays readable. The step has failed all the same.
+      const finalHandoff: Handoff=current.handoff ?? {assignmentId:a.id,expertId:a.expertId,runId:current.runId ?? "",disposition:"failed",output:text,artifacts:[],evidence:[],uncertainties:[],failures:[],followUp:[]};
+      current.handoff=finalHandoff;finalHandoff.disposition="failed";finalHandoff.failures.unshift(reason);
       current.status="failed";
       for(const m of Object.values(s.messages))if(m.assignmentId===a.id && m.delivery==="queued" && !m.targetAssignmentId)m.delivery=m.inboxStatus="cancelled";
       const c=s.conversations[current.conversationId];const id=`return:${a.id}:${a.attempt}`;

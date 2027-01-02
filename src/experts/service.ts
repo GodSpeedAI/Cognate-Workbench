@@ -15,8 +15,8 @@ import type { ModelMessage } from "@godspeedai/cognate-capabilities";
 import { EXPERT_CAPABILITY_ANCHORS } from "../../domain/index.ts";
 import { parseExpertBudget, type ExpertModelBudget } from "./economics.ts";
 import { decodeExpertCursor, encodeExpertCursor, EXPERT_PAGE_DEFAULT, pageExpertRows, selectConversationPage } from "./pagination.ts";
-import { canonicalJson } from "../canonicalJson.ts";
-import { EXPERT_AGENT, EXPERT_TOOLS, NOT_TAKEN, conflictsOf, isUnfinished, type Assignment, type Conversation, type Dispatch, type Expert, type ExpertExecution, type ExpertMemory, type ExpertMessage, type ExpertState, type ExpertTool, type Handoff, type Team, isAgentToAgentMessage } from "./types.ts";
+import { ASKED, QUESTION, added, ruled, withOpen, type Unsaid } from "./returned.ts";
+import { EXPERT_AGENT, EXPERT_TOOLS, conflictsOf, isUnfinished, type Assignment, type Conversation, type Dispatch, type Expert, type ExpertExecution, type ExpertMemory, type ExpertMessage, type ExpertState, type ExpertTool, type Handoff, type Team, isAgentToAgentMessage } from "./types.ts";
 import { ServiceError } from "@godspeedai/cognate-runtime-api";
 import { assertTeamInvariant, fingerprint, integer, json, mutateExperts, readExperts, readExpertsScope, readExpertRoot, restoreExperts, seedExperts, text, tools } from "./state.ts";
 import { stopAssignmentRun, stopAssignmentRuns } from "./stopRun.ts";
@@ -46,27 +46,12 @@ function team(state: ExpertState, id: unknown, runnable = false): Team {
 /** A list as a model writes it: one line instead of a list, or "None" for an empty one. */
 const listed = (raw: unknown): string[] => (Array.isArray(raw) ? raw : [raw]).flatMap((x) => (typeof x === "string" && x.trim() && !/^(none|n\/a|nothing|no)\.?$/i.test(x.trim()) ? [x.trim()] : []));
 const MAX_OFFERED = 12_000;
-/** A proposal or a conflict in a typed return: kept as it was said, in bounds. What it asks for is read where the case is settled. */
-/** What an Expert left open about another team. `tell` is for whoever can still say it, `note` for whoever reads the report; `readable` is what can be taken up of what it did say. */
-export interface Unsaid { readonly tell: string; readonly note: string; readonly readable: readonly Record<string, unknown>[] }
-/** How often it is asked. */
-const ASKED = 2;
-const asConflicts = (all: readonly Record<string, unknown>[]): Pick<Handoff, "conflict" | "conflicts"> => ({ ...(all[0] ? { conflict: all[0] } : {}), ...(all.length > 1 ? { conflicts: all.slice(1) } : {}) });
-/** What an Expert already wrote, once it was asked for more. */
-const keptOf = (a: Assignment): Handoff | undefined => a.unsaid?.handoff ?? (a.sentBack ? a.handoff ?? undefined : undefined);
-/** What it says now, with everything it wrote before. Nothing it wrote is replaced. */
-function joined(now: Handoff, before: Handoff): Handoff {
-  const both = (x: readonly string[] = [], y: readonly string[] = []) => [...new Set([...x, ...y])], conflicts = [...new Map([...conflictsOf(now), ...conflictsOf(before)].map((c) => [canonicalJson(c), c])).values()];
-  const { conflict: _c, conflicts: _m, ...rest } = now, unaffected = both(now.unaffected, before.unaffected), claims = both(now.claims, before.claims), proposal = now.proposal ?? before.proposal;
-  return { ...rest, output: before.output.includes(now.output) ? before.output : now.output.includes(before.output) ? now.output : `${now.output}\n\nBefore that it wrote:\n${before.output}`,
-    artifacts: both(now.artifacts, before.artifacts), evidence: both(now.evidence, before.evidence), uncertainties: both(now.uncertainties, before.uncertainties), failures: both(now.failures, before.failures), followUp: both(now.followUp, before.followUp),
-    ...(unaffected.length ? { unaffected } : {}), ...(claims.length ? { claims } : {}), ...(proposal ? { proposal } : {}), ...asConflicts(conflicts) };
-}
 function meets(input: Record<string, unknown>): Pick<Handoff, "conflict" | "conflicts"> {
   const more = Array.isArray(input.conflicts) ? input.conflicts : [];
   if (more.length > 5) throw new Error("conflicts has more than 5 entries");
   return { ...(input.conflict === undefined ? {} : { conflict: offered(input.conflict, "conflict") }), ...(more.length ? { conflicts: more.map((c) => offered(c, "conflicts")) } : {}) };
 }
+/** A proposal or a conflict in a typed return: kept as it was said, in bounds. What it asks for is read where the case is settled. */
 function offered(raw: unknown, field: string): Record<string, unknown> {
   const o = json(record(raw)) as Record<string, unknown>;
   if (JSON.stringify(o).length > MAX_OFFERED) throw new Error(`${field} is longer than ${MAX_OFFERED} characters. Say it shorter`);
@@ -170,7 +155,7 @@ export class ExpertsService {
   mayStaffTeam?: (tenant: string, teamId: string) => Promise<boolean>;
   /** Whether work bound to a standing duty may still be given out, and under which of its terms. Set by the institutions. */
   mayDispatch?: (tenant: string, mandate: { readonly mandateId: string; readonly caseId: string }) => Promise<Dispatch | undefined>;
-  /** Whether a return can be taken as it stands. `root` is the work it is part of; `settled` is what others in that work said of other teams. Set by the institutions. */
+  /** What a return leaves open about other teams. It is taken either way. `root` is the work it is part of; `settled` is what others in that work said of other teams. Set by the institutions. */
   mayReturn?: (tenant: string, given: { readonly root: string; readonly checks: boolean; readonly words: readonly string[]; readonly conflicts: readonly Record<string, unknown>[]; readonly settled: readonly string[] }) => Promise<Unsaid | undefined>;
   constructor(readonly service: RuntimeService, readonly systemCaller: Caller) {}
   async unfinished(tenant: string): Promise<boolean> { return Object.values((await this.state(tenant)).assignments).some(isUnfinished); }
@@ -621,12 +606,12 @@ export class ExpertsService {
       if(this.mayReturn){
         const all=(await this.state(ctx.tenant)).assignments,rootOf=(a: Assignment): Assignment=>{let at=a;for(let n=0;n<50 && at.parentId && all[at.parentId];n++)at=all[at.parentId]!;return at;};
         const root=rootOf(invoking).id,others=Object.values(all).filter(a=>a.id!==invoking.id && a.handoff && rootOf(a).id===root);
-        // Together with what it wrote before it was asked: a shorter answer leaves nothing of that behind.
-        const kept=keptOf(invoking),now=meets(input);
+        // Of everything this run has said, not only of its last words.
+        const before=invoking.handoff?.runId===ctx.runId ? invoking.handoff:null;
         unsaid=await this.mayReturn(ctx.tenant,{root,checks:!!invoking.reviews || !!invoking.execution.checks,
-          words:[String(input.output ?? ""),...listed(input.uncertainties),...listed(input.followUp),...listed(input.claims),...(kept ? [kept.output,...kept.uncertainties,...kept.followUp,...(kept.claims ?? [])]:[])],
-          settled:[...listed(input.unaffected),...(kept?.unaffected ?? []),...others.flatMap(a=>[...(a.handoff!.unaffected ?? []),...conflictsOf(a.handoff).flatMap(c=>typeof c.with==="string" ? [c.with]:[])])],
-          conflicts:[...conflictsOf(now),...conflictsOf(kept)]});
+          words:[input,before ?? {}].flatMap(h=>[...listed(h.output),...listed(h.uncertainties),...listed(h.followUp),...listed(h.claims)]),
+          settled:[...listed(input.unaffected),...(before?.unaffected ?? []),...others.flatMap(a=>[...(a.handoff!.unaffected ?? []),...conflictsOf(a.handoff).flatMap(c=>typeof c.with==="string" ? [c.with]:[])])],
+          conflicts:[...conflictsOf(before),...conflictsOf(meets(input))]});
       }
     }
     let independentlyObserved=false;
@@ -700,8 +685,7 @@ export class ExpertsService {
       if ("refused" in may) throw new Error(may.refused);
       if (!begun) terms = may;
     }
-    const mutation = async () => { const out = await change(); if (typeof (out as { refused?: unknown }).refused === "string") throw new Error((out as unknown as { refused: string }).refused); return out; };
-    const change = () => this.mutate(ctx.tenant,`${ctx.actor.id}:${capability}:${requestId}`,{capability,input},state => {
+    const mutation = () => this.mutate(ctx.tenant,`${ctx.actor.id}:${capability}:${requestId}`,{capability,input},state => {
       state.audit ??= [];
       state.audit.push({id:requestId,capability,by:invoking?.expertId ?? ctx.actor.id,actorKind:invoking ? "expert":ctx.actor.kind,runId:ctx.runId ?? null,causationId:ctx.causationId ?? null});
       switch (capability) {
@@ -867,19 +851,15 @@ export class ExpertsService {
           if (!["result","abstained","declined"].includes(String(input.disposition))) throw new Error("Unknown handoff disposition");
           // Evidence references must be actual records; free-text claims remain uncertainties.
           const h: Handoff={assignmentId:a.id,expertId:a.expertId,runId:ctx.runId!,disposition:input.disposition as Handoff["disposition"],output:text(input.output,"output"),artifacts:strings(input.artifacts,"artifacts",false),evidence:strings(input.evidence,"evidence",false),uncertainties:strings(input.uncertainties,"uncertainties",false),failures:strings(input.failures,"failures",false),followUp:strings(input.followUp,"followUp",false),...(Array.isArray(input.claims) && input.claims.length ? {claims:strings(input.claims,"claims",false)}:{}),...(input.proposal===undefined ? {}:{proposal:offered(input.proposal,"proposal")}),...meets(input),...(Array.isArray(input.unaffected) && input.unaffected.length ? {unaffected:strings(input.unaffected,"unaffected",false)}:{})};
+          const before=a.handoff?.runId===ctx.runId ? a.handoff:null,verdict=input.verdict==="holds" || input.verdict==="fails" ? input.verdict:undefined;
           if(a.stepId && a.reviews && h.disposition==="result"){
-            if(input.verdict!=="holds" && input.verdict!=="fails")throw new Error('You were asked to check work. Add verdict "holds" or "fails"');
-            a.verdict=input.verdict;
+            if(!verdict && !(before && a.verdict))throw new Error('You were asked to check work. Add verdict "holds" or "fails"');
+            if(verdict)a.verdict=ruled(before ? a.verdict:undefined,verdict);
           }
-          const kept=keptOf(a),whole=kept ? joined(h,kept):h;
-          if(unsaid){delete whole.conflict;delete whole.conflicts;Object.assign(whole,asConflicts(unsaid.readable));}
-          // Twice it is asked to say it. Then the report is taken with what is open written into it: the work is not lost over it.
-          if(unsaid && (a.sentBack ?? 0)<ASKED){
-            a.sentBack=(a.sentBack ?? 0)+1;a.unsaid={handoff:whole,note:unsaid.note,...(a.verdict ? {verdict:a.verdict}:{})};delete a.verdict;
-            return {refused:`${NOT_TAKEN}. ${unsaid.tell}`};
-          }
-          if(unsaid && !whole.uncertainties.includes(unsaid.note))whole.uncertainties=[...whole.uncertainties,unsaid.note];
-          a.handoff=whole;a.unsaid=null;return {ok:true};
+          a.handoff=withOpen(before ? added(before,h):h,unsaid?.notes ?? []);
+          // The report is taken. What it left open is asked beside it, twice at most.
+          if(!unsaid || (a.sentBack ?? 0)>=ASKED)return {ok:true};
+          a.sentBack=(a.sentBack ?? 0)+1;return {ok:true,question:`${QUESTION}. ${unsaid.tell}`};
         }
         case "team.message": {
           if (state.messages[id]) throw new Error("Message identity already exists");
@@ -975,7 +955,7 @@ export class ExpertsService {
           if(a.runId)a.follows=a.runId;
           // A retry runs the definition frozen for the step; refused when that is not the one the person was shown.
           if(input.expectedDefinition!==undefined && input.expectedDefinition!==frozenDefinition(a).digest)throw new Error(DEFINITION_CHANGED);
-          a.attempt++;a.status="queued";a.runId=null;a.handoff=null;a.unsaid=null;a.sentBack=0;a.reconciled=false;a.review=null;a.humanDecision=null;
+          a.attempt++;a.status="queued";a.runId=null;a.handoff=null;a.sentBack=0;a.reconciled=false;a.review=null;a.humanDecision=null;
           // The attempt this request made, so its sender can tell its own run from a later one.
           return {assignmentId:a.id,attempt:a.attempt};
         }
