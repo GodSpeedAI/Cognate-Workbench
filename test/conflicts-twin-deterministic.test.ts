@@ -117,6 +117,20 @@ describe("CONF-4 deterministic: what an Expert suspects needs evidence, stays a 
     await w.hear({ with: w.B, class: "downstream-effect", subject: "what Beta stores", evidence: [other] });
     expect(await w.all()).toHaveLength(2);
   });
+  test("a report that shows two cases ties the later ones to the same question with the team", async () => {
+    const w = await between(), other = (await go(w.app, "institution.open_case", { institutionId: w.A, text: "Look again", facts: { shelf: "B", stock: 1 } })).caseId as string;
+    for (const [subject, evidence] of [["a step Beta owns", [w.caseId]], ["the step of Beta", [w.caseId, other]], ["what Beta does", [other]]] as const) await w.hear({ with: w.B, class: "downstream-effect", subject, evidence });
+    expect((await w.all()).map((c) => c.talk.length)).toEqual([3]);
+  });
+  test("a report about a team is never lost: once a question takes no more words, the next one is a question of its own", async () => {
+    const w = await between();
+    for (let i = 1; i <= MAX_TALK; i++) await w.hear({ with: w.B, class: "downstream-effect", subject: `a step Beta owns, ${i}` });
+    expect(await w.all()).toHaveLength(1);
+    await w.hear({ with: w.B, class: "downstream-effect", subject: "invoices are lost" });
+    const all = await w.all();
+    expect(all).toHaveLength(2);
+    expect(JSON.stringify(all)).toContain("invoices are lost");
+  });
   test("a suspicion about a clash that was seen leaves it as it was seen", async () => {
     const w = await between(), f = { class: "incompatible-state" as const, subject: "cache", because: "Seen on record", evidence: ["obs-1"], newer: w.b, between: [{ kind: "duty" as const, id: w.a, title: "Duty of Alpha", institution: "Alpha" }, { kind: "duty" as const, id: w.b, title: "Duty of Beta", institution: "Beta" }] };
     await w.app.memory.institutions.standing.conflicts.raise("local", f);

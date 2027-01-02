@@ -557,8 +557,10 @@ export class Conflicts {
   private async sameQuestion(tenant: string, f: Found): Promise<string | undefined> {
     const both = (x: readonly Party[]) => x.map((p) => p.id).sort().join("\n");
     if (f.between.length < 2) return undefined;
-    // Between two duties it is one question whatever shows it. With a team there can be several, and it is the same one when the same case shows it.
-    const duties = f.between.every((p) => p.kind === "duty"), shown = (c: Conflict) => duties || c.evidence.some((e) => f.evidence.includes(e));
+    // Between two duties it is one question whatever shows it. With a team there can be several, and it is the same one
+    // when a case already given for it shows it. One that takes no more words is left alone, so that nothing reported is lost.
+    const duties = f.between.every((p) => p.kind === "duty");
+    const shown = (c: Conflict) => duties || (c.talk.length < (c.talkLimit ?? MAX_TALK) && [c, ...c.talk].some((x) => x.evidence?.some((e) => f.evidence.includes(e))));
     for (const [id, kind] of Object.entries((await this.standing.work(tenant)).matters ?? {})) {
       const c = kind === "conflict" ? await this.read(tenant, id) : undefined;
       if (c?.standing === "inferred" && c.status === "open" && c.class === f.class && both(c.between) === both(f.between) && shown(c)) return id;
