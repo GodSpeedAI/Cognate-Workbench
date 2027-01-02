@@ -86,6 +86,8 @@ export interface InstitutionCase {
   revision: number;
   facts: Facts; text: string; doneWhen: readonly string[]; evidence?: string; readonly workspaceId: string; readonly openedAt: string; readonly openedBy: string;
   status: "running" | "waiting" | "stopped" | "done"; reason: string;
+  /** It stopped because somebody who worked on it would have to check or settle it. Trying again helps only with another holder. */
+  another?: true;
   steps: Record<string, CaseStep>;
   /** The Team run that carries each stage, by its place in the plan. */
   /** What a stage was given out with. The message is kept until the hand-over is on record, so asking again asks the same. */

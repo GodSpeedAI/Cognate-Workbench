@@ -32,12 +32,11 @@ test("J-TEAMS: whoever did the work in one team cannot settle it in the other; a
     const l = loop(app), work = manifest([step("make", "Maker"), step("settle", "Gate", { kind: "settlement", after: ["make"] })]);
     const supplier = await start(app, "Supplier", { ...work, namespace: "s" }, [holds("Maker", "person", "Theo"), holds("Gate", "program", "facts.present", "shelf")]), shop = await start(app, "Shop", asks("shop"), asking(supplier));
     const { caseId } = await go(app, "institution.open_case", { institutionId: shop, facts: { shelf: "A" }, text: "Fill shelf A" });
-    await answer(app, (await items(app))[0]!, "done", "Made it"); await l.turn();
-    await decide(app, { institutionId: shop, caseId, interaction: "settle", decision: "done" });
-    const c = (await go(app, "institution.read", { institutionId: shop })).cases[0];
-    expect([c.status, c.reason]).toEqual(["stopped", "settle was made by someone who did the work, so the case cannot be settled"]);
+    const c = (await go(app, "institution.read", { institutionId: shop })).cases.find((x: { caseId: string }) => x.caseId === caseId);
+    expect([c.status, c.reason]).toEqual(["stopped", expect.stringContaining("deliver was not handed to Supplier: Theo would do make there and settle for Shop")]);
+    expect((await go(app, "institution.read", { institutionId: supplier })).cases).toEqual([]);
 
-    const one = await start(app, "One", asks("one"), asking("inst-none")), two = await start(app, "Two", asks("two"), asking(one));
+    const one = await start(app, "One", asks("one"), asking("inst-none")), two = await start(app, "Two", asks("two"), asking(one, holds("Manager", "person", "Ann")));
     await go(app, "institution.rebind", { institutionId: one, role: "Supplier", binding: holds("Supplier", "institution", two), expectedRevision: 1 });
     await go(app, "institution.open_case", { institutionId: one, facts: { shelf: "A" }, text: "Round and round" });
     for (let n = 0; n < 4; n++) await l.turn();

@@ -119,9 +119,9 @@ describe("EVID-1: Separation of work and settlement by authenticated human ident
     const badCase = (await h.institutions.read<InstitutionCase>("local", caseThread(badId))).record!;
     await h.cmd("institution.decide", { institutionId: inst, caseId: badId, interaction: "do_work", decision: "done", note: "did it", expectedDigest: decisionDigest(badCase, "do_work") }, "alice");
     const badAfterWork = (await h.institutions.read<InstitutionCase>("local", caseThread(badId))).record!;
-    const badFinal = await h.cmd<{ status: string; reason: string }>("institution.decide", { institutionId: inst, caseId: badId, interaction: "settle", decision: "done", note: "self settled", expectedDigest: decisionDigest(badAfterWork, "settle") }, "alice");
-    expect(badFinal.status).toBe("stopped");
-    expect(badFinal.reason).toContain("someone who did the work");
+    await expect(h.cmd<{ status: string; reason: string }>("institution.decide", { institutionId: inst, caseId: badId, interaction: "settle", decision: "done", note: "self settled", expectedDigest: decisionDigest(badAfterWork, "settle") }, "alice")).rejects.toThrow("You had a hand in do_work");
+    // Refused before it counted: the step still waits, for somebody else.
+    expect((await h.institutions.read<InstitutionCase>("local", caseThread(badId))).record!).toEqual(badAfterWork);
 
     // Positive: "alice" does do_work, distinct human "bob" answers settle -> done & settled!
     const { caseId: goodId } = await h.cmd<{ caseId: string }>("institution.open_case", { institutionId: inst, facts: { shelf: "B" }, text: "Good case" }, "alice");
@@ -175,9 +175,8 @@ describe("EVID-1: Separation of work and settlement by authenticated human ident
     // Sub-team propagated actual human actor "actor:alice" into parent step workers!
     expect(p1.steps.deliver!.workers).toContain("actor:alice");
     // Negative: "alice" tries to settle parent case under "Zed ParentLabel" -> REFUSED!
-    const p1Settled = await h.cmd<{ status: string; reason: string }>("institution.decide", { institutionId: parentId, caseId: parentCase1, interaction: "settle", decision: "done", note: "ok", expectedDigest: decisionDigest(p1, "settle") }, "alice");
-    expect(p1Settled.status).toBe("stopped");
-    expect(p1Settled.reason).toContain("someone who did the work");
+    await expect(h.cmd<{ status: string; reason: string }>("institution.decide", { institutionId: parentId, caseId: parentCase1, interaction: "settle", decision: "done", note: "ok", expectedDigest: decisionDigest(p1, "settle") }, "alice")).rejects.toThrow("You had a hand in deliver");
+    expect((await h.institutions.read<InstitutionCase>("local", caseThread(parentCase1))).record!).toEqual(p1);
 
     // Positive: "alice" does sub-team work, distinct human "carol" settles parent case -> DONE!
     const { caseId: parentCase2 } = await h.cmd<{ caseId: string }>("institution.open_case", { institutionId: parentId, facts: { shelf: "Y" }, text: "Cross-team 2" }, "alice");
@@ -649,15 +648,8 @@ describe("EVID-4: CEP evaluation criterion commitment and independent mutation d
       openCases: "move",
     }, "mara");
     const rbAfterRebind = (await h.institutions.read<InstitutionCase>("local", caseThread(rbCase.caseId))).record!;
-    const rbSelfSettle = await h.cmd<{ status: string; reason: string }>("institution.decide", {
-      institutionId: rebindId,
-      caseId: rbCase.caseId,
-      interaction: "settle-work",
-      decision: "done",
-      note: "alice tries to settle after rebind",
-      expectedDigest: decisionDigest(rbAfterRebind, "settle-work"),
-    }, "alice");
-    expect(rbSelfSettle.status).toBe("stopped");
-    expect(rbSelfSettle.reason).toContain("someone who did the work");
+    // Alice is not even asked: what she did stays hers under the old role.
+    expect(rbAfterRebind).toMatchObject({ status: "stopped", another: true, reason: expect.stringContaining("settle-work needs somebody else: Alice had a hand in do-work") });
+    expect(rbAfterRebind.steps["settle-work"]).toEqual({ status: "pending" });
   });
 });

@@ -92,6 +92,15 @@ If you believe it is wrong: check whether the path matches a protected-evidence 
 That is the design, not a bug. Pending approvals are durable. See
 [Restart and recovery](workflows/restart-and-recovery.md).
 
+### A team's case stops because it "needs somebody else"
+
+Nobody checks or settles what they worked on, also not through another team's case. Workbench looks at this before it gives work
+out. When the person who would do a step in the other team is also the one to release it in yours, nothing is begun, and the case
+says which two steps clash. Name another person for either role, then choose **Somebody else is named now**. If the role may be
+held by any team, a team whose people may do it is taken by itself.
+
+People on another machine are not known beforehand. There the same rule is applied when the work comes back.
+
 ### The agent cannot accept its own work
 
 `task.review.decide`, `authority.elevate`, `world.settle` and `method.accept` require a `user`
