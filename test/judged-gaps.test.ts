@@ -9,11 +9,14 @@ import { holds } from "./institution-fixtures.ts";
 
 test("MAND-7: records for one limit do not support a concern that claims another", () => {
   const off = (shows: string, reason: string) => offConcern(parseCondition(shows)!, reason, "Prices", reason);
-  expect(off("price > 5", "The price is above 100 again and again")).toContain("another limit");
-  expect(off("price > 100", "The price is above 5")).toContain("another limit");
-  for (const said of ["The price is above EUR 100", "The price is 100 or more", "The price passed 100", "The price is above 5, and the price is above 100"]) expect(off("price > 5", said)).toContain("another limit");
-  for (const other of ["too high in over 3 cases", "high for more than 2 days", "high at least 3 times", "high, up to 250 in places", "over 1 million"]) expect(off("price > 100", `The price is ${other}`)).toBeNull();
+  // Whatever the sentence, the reason has to give the limit its records were measured against, once it gives numbers at all.
+  for (const said of ["is above 100 again and again", "is above EUR 100", "is 100 or more", "passed 100", ", above 100, is high", ": above 100", "is now far too often above 100", "is over 1 000", "is over 1 million"]) expect(off("price > 5", `The price ${said}`)).toContain("Name that limit in the reason: 5");
+  expect(off("price > 100", "The price is above 5")).toContain("Name that limit in the reason: 100");
+  for (const other of ["too high in over 3 cases", "high for more than 2 days", "high for 3 or more days", "high at least 3 times", "above 100, up to 250 in places", "high since 2026-12-01"]) expect(off("price > 100", `The price is ${other}`)).toBeNull();
+  for (const same of ["over 1.000", "over 1 000", "over 1,000", "over 1 thousand"]) expect(off("price > 1000", `The price is ${same}`)).toBeNull();
+  expect(off("wait_minutes > 30", "The wait_minutes are more than 60 minutes")).toContain("Name that limit");
   expect(offConcern(parseCondition("stock < 5")!, "The stock is low", "Order at least 20 units", "")).toBeNull();
+  const started = performance.now(); off("price > 5", `The price is ${"1".repeat(50_000)}x ${"1 ".repeat(50_000)}`); expect(performance.now() - started).toBeLessThan(1_000);
   for (const reason of ["The price is above 100", "price > 100", "The price was more than $100 in 3 cases", "The price is too high"]) expect(off("price > 100", reason)).toBeNull();
   expect(off("price > 1000", "The price is over 1,000")).toBeNull();
   expect(off("price < 2.5", "The price is below 2,5")).toBeNull();

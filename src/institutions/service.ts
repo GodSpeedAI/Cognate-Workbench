@@ -1127,9 +1127,8 @@ export class InstitutionsService {
         delete slot.refused;
         // The other cell may have the work already, under the one before.
         if (before?.expected && before.ledgerEntry !== slot.held!.ledgerEntry) {
-          // While the other cell takes nothing it is asked again and again. Those that came to nothing are in SEA-Forge's record; here the last is enough.
-          for (const [k, p] of Object.entries(c.permits!)) if (k.startsWith(`${key}#`) && p.held?.settlement?.status === "rejected") delete c.permits![k];
-          c.permits![`${key}#${before.ledgerEntry}`] = { held: before };
+          // While the other cell takes nothing it is asked again and again. One of those that came to nothing is kept here; SEA-Forge has them all.
+          if (!("unused" in said && said.unused) || !Object.keys(c.permits!).some((k) => k.startsWith(`${key}#`))) c.permits![`${key}#${before.ledgerEntry}`] = { held: before };
         }
         await save();
       }

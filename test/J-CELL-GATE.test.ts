@@ -283,3 +283,21 @@ test("J-CELL-GATE: a permit replaced after the work was sent under it is still s
     expect(books.shop.allowed("cell.work.send")).toHaveLength(2);
   });
 }, 90_000);
+
+for (const by of ["rule", "person"] as const) test(`J-CELL-GATE: while the other machine takes nothing, each try ${by === "rule" ? "is allowed anew, and the record stays small" : "counts on what the person said, who is asked once"}`, async () => {
+  await two(async ({ shop, plant, mine, turn, books }) => {
+    const sends = () => books.shop.log.filter((l) => l.op === "cell.work.send").length;
+    books.plant.policy = () => "ask";
+    if (by === "person") books.shop.policy = (q) => (q.operation === "cell.work.send" ? "ask" : "allow");
+    await fill(shop, mine);
+    if (by === "person") { await until(async () => (await items(shop)).length === 1, turn); await answer(shop, (await items(shop))[0]!, "allow"); }
+    const kept = async () => Object.values<Any>((await caseIn(shop, (await casesOf(shop, mine))[0]!.caseId)).permits).filter((p) => p.held).length, from = Date.now();
+    await until(async () => (by === "rule" ? sends() >= 4 : Date.now() - from > 9_000), turn);
+    expect(await kept()).toBeLessThanOrEqual(2);
+    if (by === "person") { expect(await items(shop)).toEqual([]); expect(books.shop.allowed("cell.work.send")).toHaveLength(1); }
+    const asked = (await items(plant))[0]!;
+    await answer(plant, asked, "allow");
+    // Once it is allowed there, the next try is taken on.
+    await until(async () => (await items(plant)).some((i) => i.id !== asked.id), turn);
+  });
+}, 90_000);

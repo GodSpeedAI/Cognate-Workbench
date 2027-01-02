@@ -190,10 +190,10 @@ liveSettlementTest("J-CELL-AUTHORITY: FED-2/FED-3/FED-6/FED-7 authorized orderin
 
     // Asking side settles its own sends on RealityTrace + near SEA-Forge.
     const sends = async () => Object.values<Any>((await record(shop, shopCaseA)).permits).flatMap((p) => (p.held?.settlement ? [p.held] : []));
-    // Each try rests on a yes of its own. Only the one that was taken settles; those before it came to nothing.
-    await when(async () => (await sends()).some((h) => h.settlement.status === "settled") && (await sends()).some((h) => h.settlement.status === "rejected"), "settled here");
-    const sent = (await sends()).find((h) => h.settlement.status === "settled")!;
-    expect((await sends()).filter((h) => h !== sent && h.settlement.ledgerEntry !== sent.settlement.ledgerEntry).every((h) => h.settlement.status === "rejected")).toBe(true);
+    // Each try rests on a yes of its own. However many there were, the record keeps the one that was taken and one before it.
+    await when(async () => (await sends()).length === 2, "settled here");
+    expect((await sends()).map((h) => h.settlement.status)).toEqual(["rejected", "settled"]);
+    const sent = (await sends())[1]!;
     expect((await about(near, sent.settlement.ledgerEntry)).length).toBeGreaterThan(0);
 
     // RealityTrace tampering on executing side is refused before submission.
