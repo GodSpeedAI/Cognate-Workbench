@@ -28,6 +28,7 @@ export interface Conflict {
   /** `gone`: what was seen is no longer so. `on`: a fingerprint of the words it was found in. `holds`: who waits while it is open. */
   on?: string; holds?: readonly [string, string];
   status: "open" | "acknowledged" | "settled" | "gone"; answer?: { readonly choice: string; readonly by: string; readonly at: string }; talk: Said[];
+  /** More cases that repeats of this showed, when they had nothing else to add. */ also?: readonly string[];
   /** Bounded inter-team negotiation state (CONF-6): stops at `talkLimit` and escalates or settles once. */
   talkLimit?: number; negotiation?: "negotiating" | "settled" | "escalated"; escalatedAt?: string;
 }
@@ -51,6 +52,10 @@ export function assertCannotPromoteStanding(
     throw new Error(`Cannot promote ${from} organizational fact to ${to}`);
   }
 }
+
+/** Every case given for a question so far, and how many of them are kept. */
+const MAX_CASES = 100;
+const casesOf = (c: Conflict): string[] => [...new Set([...c.evidence, ...c.talk.flatMap((t) => t.evidence ?? []), ...(c.also ?? [])])];
 
 /**
  * Pure deterministic bounded inter-team negotiation step (CONF-4 / CONF-6).
@@ -534,7 +539,11 @@ export class Conflicts {
     // Bounded negotiation (CONF-6): stops at MAX_TALK and transitions to escalated once; repeated/reworded reports never open a new matter.
     const nextEntry: Said = { ...said, evidence: real, ...(open && low(subject) !== low(c.subject) ? { about: subject } : {}) };
     const stepped = stepBoundedNegotiation(c, nextEntry, subject, this.standing.iso(), c.talkLimit ?? MAX_TALK);
-    if (!stepped.accepted) return;
+    if (!stepped.accepted) {
+      const known = casesOf(c), more = real.filter((e) => !known.includes(e)).slice(0, Math.max(0, MAX_CASES - known.length));
+      if (c.standing === "inferred" && c.status === "open" && more.length) { c.also = [...(c.also ?? []), ...more]; await this.institutions.write(tenant, conflictThread(c.id), c, got.version); }
+      return;
+    }
     c.talk = stepped.talk;
     const pair = c.between.length === 2 && c.between.every((p) => p.kind === "duty");
     if (c.negotiation !== undefined || (pair && nextEntry.position)) {
@@ -556,10 +565,14 @@ export class Conflicts {
    */
   private async sameQuestion(tenant: string, f: Found): Promise<string | undefined> {
     const both = (x: readonly Party[]) => x.map((p) => p.id).sort().join("\n");
-    if (f.between.length < 2 || !f.between.every((p) => p.kind === "duty")) return undefined;
+    if (f.between.length < 2) return undefined;
+    // Between two duties it is one question whatever shows it. With a team there can be several, and it is the same one
+    // when a case already given for it shows it. One that takes no more words is left alone, so that nothing reported is lost.
+    const duties = f.between.every((p) => p.kind === "duty");
+    const shown = (c: Conflict) => duties || (c.talk.length < (c.talkLimit ?? MAX_TALK) && casesOf(c).some((e) => f.evidence.includes(e)));
     for (const [id, kind] of Object.entries((await this.standing.work(tenant)).matters ?? {})) {
       const c = kind === "conflict" ? await this.read(tenant, id) : undefined;
-      if (c?.standing === "inferred" && c.status === "open" && c.class === f.class && both(c.between) === both(f.between)) return id;
+      if (c?.standing === "inferred" && c.status === "open" && c.class === f.class && both(c.between) === both(f.between) && shown(c)) return id;
     }
     return undefined;
   }
@@ -578,7 +591,7 @@ export class Conflicts {
       ifNothing: c.standing === "inferred" ? "Both go on as they are" : pair ? `${a.title} starts nothing until this is settled` : `${a?.title ?? "It"} starts nothing until this is settled`,
       choices: pair ? [{ id: "first", label: `${a.title} first`, then: `From now on ${b.title} waits while it is at work` }, { id: "after", label: `${b.title} first`, then: `From now on ${a.title} waits while it is at work` }, { id: "both", label: "Both go on", then: "Neither waits, and this is not asked again" }]
         : [{ id: "accept", label: "It is all right", then: "Work goes on, and this is not asked again" }, ...(a?.kind === "duty" ? [{ id: "pause", label: `Pause ${a.title}`, then: "It starts nothing until you say so" }] : [])],
-      evidence: [...new Set([...c.evidence, ...c.talk.flatMap((t) => t.evidence ?? [])])].map((e) => ({ step: e, by: "", verdict: null, output: "", assignmentId: null })), digest: sha256({ conflict: c.id, status: c.status, because: c.because, talk: c.talk.length }),
+      evidence: casesOf(c).map((e) => ({ step: e, by: "", verdict: null, output: "", assignmentId: null })), digest: sha256({ conflict: c.id, status: c.status, because: c.because, talk: c.talk.length }),
     };
   }
   async answer(tenant: string, id: string, choice: string, by: string): Promise<unknown> {

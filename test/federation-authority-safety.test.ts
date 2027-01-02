@@ -170,7 +170,9 @@ test("FED-4: 3-cell onward remote handoff carries originClaims and caps effectiv
       await until(async () => ((await go(cellC, "institution.read", { institutionId: leaf })).cases as Any[]).length === 1, turn);
       const leafCase = ((await go(cellC, "institution.read", { institutionId: leaf })).cases as Any[])[0]!;
       const stored = (await loop(cellC).institutions.read<Any>("local", `institutions:case:${leafCase.caseId}`)).record;
-      expect(stored?.claims).toEqual([{ resource: "gpu", amount: 1 }]);
+      // What was handed on stays capped at 1; what it takes up at C is the 3 that C's own permission says.
+      expect(stored?.origin.claims).toEqual([{ resource: "gpu", amount: 1 }]);
+      expect(stored?.claims).toEqual([{ resource: "gpu", amount: 3 }]);
     } finally {
       await wireB.stop();
       await wireC.stop();
@@ -582,6 +584,20 @@ test("follow-up review fixes: removed actorId fails closed, stale waiting change
     expect(afterChange.record?.status).toBe("withdrawn");
     const held = await institutions.read<{ id: string; how: string }>("local", `institutions:declined:${createHash("sha256").update(canonicalJson({ kind: "resource.change", target: "gpu", to: null, rest: { words: [] } })).digest("hex").slice(0, 40)}`);
     expect(held.record?.how).toBe("over");
+  });
+}, 30_000);
+
+test("FED-4: a cell that writes a smaller amount still takes up what its permission says", async () => {
+  await host(async ({ plant, invite }) => {
+    await go(plant, "resource.set", { resource: "van", amount: 1, why: "One van" });
+    const inv = await invite({ limits: { open: 4, perDay: 10 }, uses: [{ resource: "van", amount: 1 }] });
+    const peer = await handmade("empty-origin-peer").join(inv.code);
+    expect(peer.joined.ok).toBe(true);
+    const first = await peer.ask("van-req-1", { originClaims: [{ resource: "van", amount: 0.000001 }] });
+    expect(first.ok).toBe(true);
+    const second = await peer.ask("van-req-2", { originClaims: [{ resource: "van", amount: 0.000001 }] });
+    expect(second.ok).toBe(false);
+    expect(String(second.refused)).toMatch(/van/i);
   });
 }, 30_000);
 

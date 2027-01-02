@@ -813,13 +813,8 @@ export class Cells {
         if ((delegatedAllowed.get(res) ?? 0) < amt) throw new Refused(`that permission does not allow ${amt} of ${res}`);
       }
     }
-    // Local reservation preserves mandatory local guest.uses even when omitted from originClaims (narrowing shared resources).
+    // What a case takes up here is what the permission says, whatever the asking cell writes. Its grant only narrows what goes onward.
     const reservationMap = new Map<string, number>(localMandatory);
-    if (originTotals && originTotals.size > 0) {
-      for (const [res, amt] of reservationMap) {
-        if (originTotals.has(res)) reservationMap.set(res, Math.min(amt, originTotals.get(res)!));
-      }
-    }
     if (requestedTotals) {
       for (const [res, amt] of requestedTotals) {
         if (amt > 0) reservationMap.set(res, Math.max(reservationMap.get(res) ?? 0, amt));

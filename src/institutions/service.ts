@@ -787,14 +787,14 @@ export class InstitutionsService {
   }
 
   /** Opens a case, or finds the one already opened under this name, so asking twice opens one. */
-  async open(record: Institution, version: number, ask: { readonly facts: Facts; readonly text: string; readonly doneWhen: readonly string[]; readonly evidence?: string; readonly workspaceId: string; readonly caseId?: string; readonly origin?: Origin; readonly duty?: number } & Pick<InstitutionCase, "request" | "permits" | "claims">, ctx: HandlerContext): Promise<InstitutionCase> {
+  async open(record: Institution, version: number, ask: { readonly facts: Facts; /** The facts are those of the case that hands it over, so its payment was counted there. What an Expert writes was allowed by nobody. */ readonly copied?: true; readonly text: string; readonly doneWhen: readonly string[]; readonly evidence?: string; readonly workspaceId: string; readonly caseId?: string; readonly origin?: Origin; readonly duty?: number } & Pick<InstitutionCase, "request" | "permits" | "claims">, ctx: HandlerContext): Promise<InstitutionCase> {
     const caseId = ask.caseId ?? `case-${randomUUID()}`;
     const there = ask.caseId ? await this.read<InstitutionCase>(ctx.tenant, caseThread(caseId)) : undefined;
     if (there?.record && record.caseIds.includes(caseId)) return there.record;
     if (!there?.record && record.status !== "active") throw new Error(`${record.title} is not at work`);
     const c: InstitutionCase = there?.record ?? {
       schema: 1, caseId, institutionId: record.institutionId, revision: record.revision, facts: ask.facts, text: ask.text, doneWhen: [...ask.doneWhen], ...(ask.evidence ? { evidence: ask.evidence } : {}), workspaceId: ask.workspaceId,
-      openedAt: this.now(), openedBy: ctx.actor.id, status: "running", reason: "", ...(ask.origin ? { origin: ask.origin } : {}), ...(ask.origin?.kind === "institution" ? { handed: paymentOf(ask.facts) } : {}), ...(ask.request ? { request: ask.request } : {}), ...(ask.permits ? { permits: ask.permits } : {}), ...(ask.claims ? { claims: ask.claims } : {}), ...(ask.duty ? { duty: ask.duty } : {}),
+      openedAt: this.now(), openedBy: ctx.actor.id, status: "running", reason: "", ...(ask.origin ? { origin: ask.origin } : {}), ...(ask.origin?.kind === "institution" ? { handed: ask.copied ? paymentOf(ask.facts) : 0 } : {}), ...(ask.request ? { request: ask.request } : {}), ...(ask.permits ? { permits: ask.permits } : {}), ...(ask.claims ? { claims: ask.claims } : {}), ...(ask.duty ? { duty: ask.duty } : {}),
       steps: Object.fromEntries(record.manifest.interactions.map((i) => [i.id, { status: "pending" } as CaseStep])), runs: {},
     };
     await this.room(ctx.tenant, record);
@@ -1163,7 +1163,7 @@ export class InstitutionsService {
         if ("refused" in said) return { failed: `${step.id} was not handed on: ${said.refused}` };
         permit = { ...slot, held: { ...said.allowed, expected, criterion } };
       }
-      got = await this.returned(ctx.tenant, await this.open(there.record, there.version, { ...ask, ...(asker ? { request } : {}), ...(permit ? { permits: { accept: permit } } : {}) }, ctx));
+      got = await this.returned(ctx.tenant, await this.open(there.record, there.version, { ...ask, copied: true, ...(asker ? { request } : {}), ...(permit ? { permits: { accept: permit } } : {}) }, ctx));
     }
     if (run.childId !== got.childId) run.childId = got.childId;
     if (got.status === "closed") return { failed: `${step.id} was given up by the team that holds it${got.reason ? `: ${got.reason}` : ""}` };

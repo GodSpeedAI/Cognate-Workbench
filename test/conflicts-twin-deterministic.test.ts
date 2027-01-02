@@ -93,7 +93,7 @@ describe("CONF-4 deterministic: what an Expert suspects needs evidence, stays a 
     const hear = (more: Record<string, unknown>) => institutions.standing.conflicts.heard("local", { class: "incompatible-state", subject: "cache", because: "Suspected stale write", certainty: 0.65, evidence: [caseId], with: b, ...more }, { record, c, step: "look", holder: "Scout" });
     // As it is on record, and not as some page shows it.
     const all = async (): Promise<Conflict[]> => [...app.memory.threads.values()].flatMap((t) => [t.state, ...Object.values(t.state)]).filter((v): v is Conflict => !!v && typeof v === "object" && "class" in v && "between" in v && "standing" in v);
-    return { app, a, b, hear, all };
+    return { app, a, b, A, B, caseId, hear, all };
   };
   test("without a case on record, or with no honest certainty, it is refused and nothing is kept", async () => {
     const w = await between();
@@ -108,6 +108,41 @@ describe("CONF-4 deterministic: what an Expert suspects needs evidence, stays a 
     expect(all[0]!.talk!.map((t) => t.position)).toEqual(["insist", "yield"]);
     expect(all.map((c) => [c.standing, c.status, c.certainty, c.holds])).toEqual([["inferred", "open", 0.65, undefined]]);
     for (const id of [w.a, w.b]) expect(JSON.stringify((await go(w.app, "mandate.list", {})).mandates.find((m: { mandateId: string }) => m.mandateId === id).against ?? {})).toBe("{}");
+  });
+  test("the same matter with a team, worded differently about the same case, is one question; about another case it is another", async () => {
+    const w = await between(), other = (await go(w.app, "institution.open_case", { institutionId: w.A, text: "Look again", facts: { shelf: "B", stock: 1 } })).caseId as string;
+    await w.hear({ with: w.B, class: "downstream-effect", subject: "a step the other team owns" });
+    await w.hear({ with: w.B, class: "downstream-effect", subject: "a step that Beta owns" });
+    expect((await w.all()).map((c) => c.talk?.length)).toEqual([2]);
+    await w.hear({ with: w.B, class: "downstream-effect", subject: "what Beta stores", evidence: [other] });
+    expect(await w.all()).toHaveLength(2);
+  });
+  test("a report that shows two cases ties the later ones to the same question with the team", async () => {
+    const w = await between(), other = (await go(w.app, "institution.open_case", { institutionId: w.A, text: "Look again", facts: { shelf: "B", stock: 1 } })).caseId as string;
+    for (const [subject, evidence] of [["a step Beta owns", [w.caseId]], ["the step of Beta", [w.caseId, other]], ["what Beta does", [other]]] as const) await w.hear({ with: w.B, class: "downstream-effect", subject, evidence });
+    expect((await w.all()).map((c) => c.talk.length)).toEqual([3]);
+  });
+  test("a repeat that only shows one more case adds that case, also after the talk has ended", async () => {
+    const w = await between(), look = async (shelf: string) => (await go(w.app, "institution.open_case", { institutionId: w.A, text: "Look again", facts: { shelf, stock: 1 } })).caseId as string;
+    const [two, three] = [await look("B"), await look("C")], say = (subject: string, because: string, ...evidence: string[]) => w.hear({ with: w.B, class: "downstream-effect", subject, because, evidence });
+    await say("a step Beta owns", "It waits", w.caseId); await say("a step Beta owns", "It waits", w.caseId, two);
+    await say("what Beta does", "It waits for Beta", two);
+    expect((await w.all()).map((c) => c.talk.length)).toEqual([2]);
+    for (let i = 3; i <= MAX_TALK; i++) await say("a step Beta owns", `It waits, ${i}`, w.caseId);
+    await say("a step Beta owns", "Once more", three);
+    const [c] = await w.all();
+    expect(c!.talk).toHaveLength(MAX_TALK);
+    expect(c!.also).toEqual([two, three]);
+    expect(w.app.memory.institutions.standing.conflicts.item(c!)!.evidence.map((e) => e.step)).toEqual([w.caseId, two, three]);
+  });
+  test("a report about a team is never lost: once a question takes no more words, the next one is a question of its own", async () => {
+    const w = await between();
+    for (let i = 1; i <= MAX_TALK; i++) await w.hear({ with: w.B, class: "downstream-effect", subject: `a step Beta owns, ${i}` });
+    expect(await w.all()).toHaveLength(1);
+    await w.hear({ with: w.B, class: "downstream-effect", subject: "invoices are lost" });
+    const all = await w.all();
+    expect(all).toHaveLength(2);
+    expect(JSON.stringify(all)).toContain("invoices are lost");
   });
   test("a suspicion about a clash that was seen leaves it as it was seen", async () => {
     const w = await between(), f = { class: "incompatible-state" as const, subject: "cache", because: "Seen on record", evidence: ["obs-1"], newer: w.b, between: [{ kind: "duty" as const, id: w.a, title: "Duty of Alpha", institution: "Alpha" }, { kind: "duty" as const, id: w.b, title: "Duty of Beta", institution: "Beta" }] };

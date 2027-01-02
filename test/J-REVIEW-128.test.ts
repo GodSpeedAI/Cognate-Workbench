@@ -67,6 +67,13 @@ test("an agreed change that waits to be tried again wakes the turn", async () =>
   await standing.evaluate("local"); expect(turns).toBe(1);
 });
 
+test("a payment another team's case was handed is allowed; one an Expert wrote into its request is not", async () => {
+  const m = { episodes: [{ caseId: "case-1", paid: 0 }] }, root = { caseId: "case-1", facts: {} };
+  const open = (handed: number) => call(StandingWork, "uncounted", {}, "local", m, root, { caseId: "case-2", facts: { payment: 1_000_000 }, handed });
+  expect(await open(1_000_000)).toBe(0);
+  expect(await open(0)).toBe(1_000_000);
+});
+
 test("what a case came to pay after it started counts once", async () => {
   const m = { paid: 5, episodes: [{ caseId: "case-1", paid: 5 }] };
   const self = { institutions: { read: async () => ({ record: undefined }) }, mandate: async () => ({ record: m, version: 1 }), keep: async () => {}, uncounted: (StandingWork.prototype as any).uncounted, ownerAllows: async (_t: string, _m: string, who: string) => { if (who !== "operator") throw new Error("not authorized"); } };
