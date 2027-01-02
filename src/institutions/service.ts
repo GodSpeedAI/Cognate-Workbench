@@ -568,11 +568,14 @@ export class InstitutionsService {
   private async movable(tenant: string, record: Institution, next: Revision): Promise<void> {
     for (const id of await this.standing.openCases(tenant)) {
       const c = (await this.read<InstitutionCase>(tenant, caseThread(id))).record;
-      if (!c || c.institutionId !== record.institutionId || c.closed || c.status === "done") continue;
-      const no = (why: string) => new Error(`${id} ${why}. Finish or close it first, or change who holds the role for new cases only`);
-      if (c.permits?.accept) throw no("was accepted from another machine for the team as it was");
-      if (next.items.some((item) => { const done = stepsOf(item, c).filter(settled).length; return done > 0 && done < item.interactions.length; })) throw no("has done part of a stage that would now be one");
+      const why = c && c.institutionId === record.institutionId && !c.closed && c.status !== "done" ? this.fixed(c, next) : undefined;
+      if (why) throw new Error(`${id} ${why}. Finish or close it first, or change who holds the role for new cases only`);
     }
+  }
+  /** Why a case that was begun cannot go on with these holders. */
+  private fixed(c: InstitutionCase, next: Revision): string | undefined {
+    if (c.permits?.accept) return "was accepted from another machine for the team as it was";
+    return next.items.some((item) => { const done = stepsOf(item, c).filter(settled).length; return done > 0 && done < item.interactions.length; }) ? "has done part of a stage that would now be one" : undefined;
   }
   private async revised(ctx: HandlerContext, record: Institution, version: number, next: Revision): Promise<void> {
     const was = bindingsOf(record).filter((b) => b.substrate === "institution").map((b) => b.participant), active = record.status === "active";
@@ -691,9 +694,9 @@ export class InstitutionsService {
     for (const t of teams) {
       const binding: Binding = { role, substrate: "institution", participant: t.record.institutionId, instructions: "", reason: `${t.record.title} makes ${steps[0]!.resource}, and has ${t.open} open` };
       try {
-        const bindings = this.fits(record, binding);
+        const bindings = this.fits(record, binding), leftOut = Object.fromEntries((revisionOf(record, record.revision).without ?? []).map((id) => [id, { status: "skipped" as const }]));
         // Somebody who could never do it for this team is no answer. Only what is sure in every case counts, as there is no case yet.
-        for (const i of steps) { const clash = await this.clashes(tenant, { team: record.title, manifest: record.manifest, bindings, c: { steps: {}, facts: {} }, step: i.id }, t.record); if (clash) throw new Error(clash); }
+        for (const i of steps) { const clash = await this.clashes(tenant, { team: record.title, manifest: record.manifest, bindings, c: { steps: leftOut, facts: {} }, step: i.id }, t.record); if (clash) throw new Error(clash); }
         return { binding, because: binding.reason };
       }
       catch (error) { refused.push(`${t.record.title}: ${error instanceof Error ? error.message : String(error)}`); }
@@ -787,9 +790,13 @@ export class InstitutionsService {
 
   async advanceCall(input: Input, ctx: HandlerContext) {
     const { record } = await this.institution(ctx.tenant, input.institutionId);
-    const { record: c, version } = await this.caseOf(ctx.tenant, record, input.caseId);
+    const { record: c, version: read } = await this.caseOf(ctx.tenant, record, input.caseId);
+    let version = read;
     if (record.status !== "active") throw new Error(`This institution is ${record.status}`);
     if (c.closed) throw new Error("This case was closed. Open a new one");
+    // It stopped because it needs somebody else, so it goes on with whoever holds the roles now.
+    const others = c.status === "stopped" && c.another === true && c.revision !== record.revision, why = others ? this.fixed(c, revisionOf(record, record.revision)) : undefined;
+    if (why) throw new Error(`This case ${why}, so it cannot go on with other people. Close it and open a new one`);
     // A person may supply a fact that was missing. What is already on record is not rewritten.
     for (const [key, value] of Object.entries(readFacts(input.facts))) if (!Object.hasOwn(c.facts, key)) c.facts[key] = value;
     if (c.status === "stopped") {
@@ -797,6 +804,7 @@ export class InstitutionsService {
       // What a stopped case gave back may be somebody else's by now.
       const short = c.origin?.kind !== "mandate" && c.claims && (await this.cells?.short(c.claims));
       if (short) throw new Error(`${short}. Try again when it is free`);
+      if (others) await this.carry(ctx, record, c, async () => { version = await this.write(ctx.tenant, caseThread(c.caseId), c, version); });
       // Trying again: what failed goes back to the start, with a new run for a stage.
       const { assignments } = await this.experts.state(ctx.tenant);
       for (const [n, item] of revisionOf(record, c.revision).items.entries()) {
@@ -865,8 +873,8 @@ export class InstitutionsService {
       const selfCellId = this.cells ? await this.cells.selfCellId() : undefined;
       const who = bad ? [] : whoWould(interaction, revision.bindings, selfCellId, ctx.actor.id), mine = barredBy(record.manifest, revision.bindings, c, id, who, false, selfCellId);
       const theirs = bad || mine ? undefined : upTo(await this.lineage(ctx.tenant, c), who, selfCellId);
-      if (theirs) throw new Error(`You are to do ${theirs.step.id} for ${theirs.team}, which this is for, and nobody checks or settles what they worked on, so ${id} needs somebody else. Nothing was recorded. Name another holder for ${interaction.performed_by} here, or for ${theirs.step.performed_by} there`);
-      if (mine) throw new Error(`You had a hand in ${mine.id}, and nobody checks or settles what they worked on, so ${id} needs somebody else. Nothing was recorded. Name another person for ${interaction.performed_by}`);
+      if (theirs) throw new Error(`You are to do ${theirs.step.id} for ${theirs.team}, which this is for, and nobody checks or settles what they worked on, so ${id} needs somebody else. Nothing was recorded. Somebody else can answer it, or name another holder for ${interaction.performed_by} here, or for ${theirs.step.performed_by} there`);
+      if (mine) throw new Error(`You had a hand in ${mine.id}, and nobody checks or settles what they worked on, so ${id} needs somebody else. Nothing was recorded. Somebody else can answer it, or name another person for ${interaction.performed_by}`);
       // The approved model asks for something to show for it. Without that it is not done, whoever says so.
       if (decision === "done" && interaction.evidence && !note.trim()) throw new Error(`Say what shows it: ${interaction.evidence}`);
       const workers = [...new Set([...(step.workers ?? []), `actor:${ctx.actor.id.trim()}`])];
@@ -1149,7 +1157,9 @@ export class InstitutionsService {
     for (let at = c.origin; at?.kind === "institution" && at.step && found.length < MAX_CHAIN;) {
       const parent: InstitutionCase | undefined = (await this.read<InstitutionCase>(tenant, caseThread(at.id))).record;
       if (!parent) break;
-      const { record } = await this.institution(tenant, parent.institutionId);
+      const { record } = await this.institution(tenant, parent.institutionId), step = at.step;
+      // A question from an Expert at work there. Who answers it is not counted as having done a step, so what lies above is not about them.
+      if (!record.manifest.interactions.some((i) => i.id === step)) break;
       found.push({ team: record.title, manifest: record.manifest, bindings: revisionOf(record, parent.revision).bindings, c: parent, step: at.step });
       at = parent.origin;
     }

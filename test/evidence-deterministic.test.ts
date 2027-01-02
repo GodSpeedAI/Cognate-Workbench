@@ -687,4 +687,41 @@ describe("Who may do a step is asked before the work is given out (#185)", () =>
     const now = (await read(h, caseId)).record!;
     expect([now.status === "stopped", now.runs["0"]!.childId]).toEqual([false, childId]);
   });
+
+  const rebind = (h: ReturnType<typeof makeMemory>, institutionId: string, role: string, who: string, more: Record<string, unknown> = {}) => h.cmd("institution.rebind", { institutionId, expectedRevision: 1, role, binding: { ...holds(role, "person", who), actorId: who.toLowerCase() }, ...more }, "mara");
+
+  test("a case that stopped goes on with whoever is named afterwards, and other open cases keep who they had", async () => {
+    const h = makeMemory(), t = await teams(h, "Sam"), { caseId } = await open(h, t.shop);
+    expect((await read(h, caseId)).record).toMatchObject({ status: "stopped", another: true, revision: 1 });
+    // Nobody else is named yet, so it stops once more and nothing is lost.
+    await h.cmd("institution.advance", { institutionId: t.shop, caseId }, "mara");
+    expect((await read(h, caseId)).record).toMatchObject({ status: "stopped", another: true, revision: 1 });
+    await rebind(h, t.shop, "Manager", "Kim");
+    await h.cmd("institution.advance", { institutionId: t.shop, caseId }, "mara");
+    const now = (await read(h, caseId)).record!;
+    expect(now).toMatchObject({ revision: 2, steps: { deliver: { status: "working" } } });
+    expect([now.status === "stopped", now.another]).toEqual([false, undefined]);
+    // Stopped over something else: trying it again is no reason to change its people.
+    const other = await read(h, caseId);
+    await h.institutions.write("local", caseThread(caseId), { ...other.record!, status: "stopped", reason: "A check failed" }, other.version);
+    await h.cmd("institution.rebind", { institutionId: t.shop, expectedRevision: 2, role: "Manager", binding: { ...holds("Manager", "person", "Lee"), actorId: "lee" } }, "mara");
+    await h.cmd("institution.advance", { institutionId: t.shop, caseId }, "mara");
+    expect((await read(h, caseId)).record!.revision).toBe(2);
+  });
+
+  test("the same in the team that was asked, for work that had begun there", async () => {
+    const h = makeMemory(), t = await teams(h, "Kim"), { caseId } = await open(h, t.shop), childId = (await read(h, caseId)).record!.runs["0"]!.childId!, child = await read(h, childId);
+    const c = child.record!;
+    await h.institutions.write("local", caseThread(childId), { ...c, status: "stopped", another: true, reason: "verify was not given to Kim" }, child.version);
+    await rebind(h, t.supplier, "Verifier", "Lee");
+    await h.cmd("institution.advance", { institutionId: t.supplier, caseId: childId }, "mara");
+    expect((await read(h, childId)).record).toMatchObject({ status: "waiting", revision: 2, steps: { make: { status: "done" } } });
+    await h.cmd("institution.decide", { institutionId: t.supplier, caseId: childId, interaction: "verify", decision: "done", expectedDigest: decisionDigest((await read(h, childId)).record!, "verify") }, "lee");
+    expect((await read(h, childId)).record).toMatchObject({ status: "done" });
+  });
+
+  test("a question from an Expert at work is not work on what lies above its case", async () => {
+    const h = makeMemory(), t = await teams(h, "Kim"), { caseId } = await open(h, t.shop), above = (step: string) => (h.institutions as unknown as { lineage(tenant: string, c: unknown): Promise<unknown[]> }).lineage("local", { origin: { kind: "institution", id: caseId, step } });
+    expect([(await above("deliver")).length, (await above("assignment-1")).length]).toEqual([1, 0]);
+  });
 });
