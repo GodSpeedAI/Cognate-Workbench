@@ -4,7 +4,7 @@ import { expect, test } from "bun:test";
 import type { Manifest } from "../src/institutions/types.ts";
 import { type ExpertTestApp, withExpertApp } from "./expert-helpers.ts";
 import { holds, step } from "./institution-fixtures.ts";
-import { answer, type Any, DAY, give, go, items, loop, machine, machineHeld, mandateOf, mandates, quiet, start } from "./standing-helpers.ts";
+import { answer, type Any, DAY, give, go, hear, items, loop, machine, machineHeld, mandateOf, mandates, office, officeHeld, quiet, start } from "./standing-helpers.ts";
 
 const T = 280_000;
 const shop = (name: string, more: Partial<Manifest> = {}): Manifest => ({ ...machine(name), ...more });
@@ -303,5 +303,39 @@ test("J-CONFLICTS review: whoever owns a duty does not say yes for two who decid
     const c = await l.institutions.exclusive(() => l.institutions.standing.changes.propose("local", "change-owned", { kind: "duty.revise", target: mandateId, terms: { direction: "Look twice" }, reason: "It is better", shows: "stock = 1", evidence: cases }, { record, holder: "Ann", step: "look" }));
     expect(c).toMatchObject({ status: "waiting", decidedBy: { role: "", holder: "" } });
     expect((await items(app)).find((i) => i.id === "change:change-owned")).toMatchObject({ choices: [], who: { holder: "" } });
+  });
+}, T);
+
+test("J-CONFLICTS review: a change put to nobody stays a question for a person, also where a permission would cover it by then", async () => {
+  await withExpertApp(quiet, async (app) => {
+    const l = loop(app), base = shop("full", { roles: ["Clerk", "Gate", "First", "Second"].map((name) => ({ name })) }), cases: string[] = [];
+    const decides = (id: string, role: string, risk: string) => step(id, role, { kind: "decision", after: ["settle"], when: `risk = ${risk}` });
+    const id = await start(app, "Full", { ...base, interactions: [...base.interactions, decides("one", "First", "high"), decides("two", "Second", "low")] }, [...machineHeld.slice(0, 2), holds("First", "person", "Mara", "", "operator"), holds("Second", "person", "Bo", "", "bo")]);
+    await give(app, id, { owner: "First", allows: ["team.form"], limits: { open: 5, perDay: 1, tokens: 100_000 }, watches: listens("full"), facts: { stock: 1, shelf: "A", risk: "none" } });
+    for (const shelf of ["A", "B", "C"]) cases.push((await go(app, "institution.open_case", { institutionId: id, facts: { stock: 1, shelf, risk: "none" }, text: "x" })).caseId);
+    await hear(app, "one", {}, { type: "full" }); await l.turn();
+    const { record } = await l.institutions.institution("local", id), mine = (await go(app, "institution.read", { institutionId: id })).cases.find((c: Any) => c.origin?.kind === "mandate").caseId;
+    const c = (await l.institutions.caseOf("local", record, mine)).record;
+    const made = await l.institutions.exclusive(() => l.institutions.standing.changes.propose("local", "change-full", { kind: "team.form", terms: { title: "For a while", steps: ["look", "settle", "one", "two"] }, reason: "It is better", shows: "stock = 1", evidence: cases }, { record, c, step: "look", holder: "Ann" }));
+    expect(made).toMatchObject({ status: "waiting", decidedBy: { holder: "" } });
+    l.clock.now += 2 * DAY; // There is room again, so the permission would cover it.
+    const shown = async () => (await items(app)).find((i) => i.id === "change:change-full")!;
+    expect((await shown()).choices).toEqual([]);
+    await go(app, "institution.rebind", { institutionId: id, expectedRevision: (await go(app, "institution.read", { institutionId: id })).institution.revision, role: "Second", binding: holds("Second", "person", "Mara", "", "operator") });
+    expect(await shown()).toMatchObject({ who: { holder: "Mara" }, choices: [{ id: "approve" }, { id: "decline" }] });
+  });
+}, T);
+
+test("J-CONFLICTS review: of teams equally near above, neither is picked for the other, and a nearer one comes first", async () => {
+  await withExpertApp(quiet, async (app) => {
+    const l = loop(app), { standing } = l.institutions, over = (n: string, who: string) => start(app, n, office(n.toLowerCase()), [officeHeld[0]!, holds("Manager", "person", who, "", who === "Mara" ? "operator" : "bo")]);
+    const a = await team(app, "A", "Ann"), b = await team(app, "B", "Cy"), x = await over("X", "Mara"), y = await over("Y", "Bo"), z = await over("Z", "Mara");
+    let gives: Record<string, string[]> = {};
+    standing.listed = async (_t: string, key: string) => gives[key.slice("gives\n".length)] ?? [];
+    const sides = await Promise.all([a, b].map(async (id) => (await l.institutions.institution("local", id)).record)), asked = async (g: typeof gives) => { gives = g; return (await standing.conflicts.decider("local", sides, "x")).holder; };
+    for (const [one, two] of [[x, y], [y, x]] as const) expect(await asked({ [a]: [one, two], [b]: [one, two] })).toBe("");
+    expect(await asked({ [a]: [x, z], [b]: [z, x] })).toBe("Mara");
+    expect(await asked({ [a]: [y], [b]: [y], [y]: [x] })).toBe("Bo");
+    expect(await asked({ [a]: [x, y], [b]: [x], [x]: [y] })).toBe("Mara");
   });
 }, T);

@@ -133,9 +133,11 @@ export class Changes {
     const c = (await this.institutions.read<Change>(tenant, changeThread(id))).record, mine = c?.status === "waiting" && !c.decidedBy?.holder ? await this.there(tenant, c.by.institution) : undefined;
     if (!c || !mine) return c;
     try {
-      const now = await this.authority(tenant, c, mine);
-      if (!now.value?.holder || !c.answers) return c;
-      const next = { ...c, decidedBy: now.value, because: c.because === c.answers.needsAuthority.because ? now.because : c.because, answers: { ...c.answers, needsAuthority: now } };
+      // Not whether a permission would cover it by now: it was put to a person, and stays a question for one.
+      const { decides } = await this.whoDecides(tenant, c, mine);
+      if (!decides.holder || !c.answers) return c;
+      const now = yes(decides, `No permission given beforehand covered this. ${named(decides)} decides`);
+      const next = { ...c, decidedBy: decides, because: c.because === c.answers.needsAuthority.because ? now.because : c.because, answers: { ...c.answers, needsAuthority: now } };
       return { ...next, digest: changeDigest(next) };
     } catch (error) { if (!(error instanceof Error) || error.message === "stopped") throw error; return c; } // What it is about is gone.
   }
@@ -406,7 +408,7 @@ export class Changes {
   /** Null: a permission given beforehand covers it. Otherwise who has to say yes, as the approved model has it. */
   private async authority(tenant: string, c: Change, mine: Institution, ownGiven?: Mandate, temporaryHere = false): Promise<Answer<Decider | null>> {
     const own = ownGiven ?? (c.by.case ? await this.own(tenant, (await this.institutions.read<InstitutionCase>(tenant, caseThread(c.by.case))).record) : undefined), may = (a: Allow) => own?.terms.allows?.includes(a) === true;
-    const m = c.kind.startsWith("duty.") || (c.kind === "routine.change" && c.target!.id.startsWith("mandate-")) ? await this.duty(tenant, c.target!.id) : undefined, free = (why: string) => yes(null, why);
+    const m = await this.about(tenant, c), free = (why: string) => yes(null, why);
     const terms = c.terms ?? {};
     let why = "No permission given beforehand covers this";
     if (temporaryHere && own && may("case.open")) {
@@ -439,13 +441,21 @@ export class Changes {
       if (verdict.authorizedWithoutPerson) return free(verdict.reason);
       why = verdict.reason;
     }
-    const about = c.kind === "duty.new" ? [(terms as unknown as Terms).serves.name, ...effectsOf(terms as unknown as Terms).map((e) => e.subject)] : [c.target!.id, ...(m ? [m.terms.serves.name] : [])];
+    const { decides, teams } = await this.whoDecides(tenant, c, mine);
+    return yes(decides, decides.holder ? `${why}. ${named(decides)} decides` : `${why}. No one person decides for ${[...new Set(teams.map((t) => t.title))].join(" and ")}, so nobody can say yes to this alone`);
+  }
+  /** Who says yes to it when a person has to, whether or not one has to now. */
+  private async whoDecides(tenant: string, c: Change, mine: Institution): Promise<{ readonly decides: Decider; readonly teams: readonly Institution[]; }> {
+    const m = await this.about(tenant, c), terms = (c.terms ?? {}) as unknown as Terms;
+    const about = c.kind === "duty.new" ? [terms.serves.name, ...effectsOf(terms).map((e) => e.subject)] : [c.target!.id, ...(m ? [m.terms.serves.name] : [])];
     const teams = [m ? (await this.there(tenant, m.institutionId))! : c.kind === "team.dissolve" || (c.kind === "routine.change" && !m) ? (await this.there(tenant, c.target!.id))! : mine, ...(c.to ? [(await this.there(tenant, c.to.id))!] : [])];
     // From what is on record, never from the words of whoever asks: they would choose their own judge.
     // Its answer is final: where it names nobody, nobody else is looked for here.
     const decides = await this.standing.conflicts.decider(tenant, teams, about);
-    return yes(decides, decides.holder ? `${why}. ${named(decides)} decides` : `${why}. No one person decides for ${[...new Set(teams.map((t) => t.title))].join(" and ")}, so nobody can say yes to this alone`);
+    return { decides, teams };
   }
+  /** The duty it is about, if it is about one. */
+  private async about(tenant: string, c: Change): Promise<Mandate | undefined> { return c.kind.startsWith("duty.") || (c.kind === "routine.change" && c.target!.id.startsWith("mandate-")) ? this.duty(tenant, c.target!.id) : undefined; }
 
   /** What makes two proposals the same one, however they are worded and in whatever order: which words would change counts, not what they say. */
   private gist(c: Change): string {
