@@ -178,7 +178,7 @@ export function isAuthorizedStepDecider(binding: Binding | undefined, actorId: s
 }
 /**
  * The accounts that held a role as somebody other than its holder now. A holder named without an account does not let them back in.
- * Not among them: the account that gave the role away, which vouches for who has it (one account may act for both).
+ * That goes for the account that gave the role away as well. One account may act for both only when the new holder is named with it.
  */
 export function formerActors(revisions: readonly Revision[], role: string, now: Binding | undefined): string[] {
   const former: string[] = [];
@@ -868,7 +868,7 @@ export class InstitutionsService {
     // Whoever had the role before it went to somebody else, up to the revision this case is on, says nothing more about it.
     const former = formerActors(record.revisions.filter((r) => r.revision <= c.revision), interaction.performed_by, holderBinding);
     if (!isAuthorizedStepDecider(holderBinding, ctx.actor.id, former)) {
-      throw new Error(`Only ${holderBinding?.participant || "whoever is named next"}${holderBinding?.actorId ? ` (actor ${holderBinding.actorId})` : ""}, who currently holds ${interaction.performed_by}, may decide ${id}; ${ctx.actor.id} is not authorized`);
+      throw new Error(`Only ${holderBinding?.participant || "whoever is named next"}${holderBinding?.actorId ? ` (actor ${holderBinding.actorId})` : ""}, who currently holds ${interaction.performed_by}, may decide ${id}; ${ctx.actor.id} is not authorized${holderBinding?.actorId ? "" : `. It held ${interaction.performed_by} before. Say under ${interaction.performed_by} which account the new holder signs in with`}`);
     }
     // Whoever was asked while it was allowed may finish. If nothing says they were, it is asked now whether it is allowed.
     const barred = !held && item.when !== null && !step.forced && !step.asked ? await this.standing.mayGo(ctx.tenant, c) : undefined;
