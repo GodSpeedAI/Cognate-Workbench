@@ -22,9 +22,11 @@ export function canAgentReadOrganizationOverview(input: {
   return { allowed: true };
 }
 const PAGE = 50, CASES = 20;
+/** What is said in it, without the names of its fields: those are in every team. */
+const valuesIn = (x: unknown): string[] => (x === null || x === undefined ? [] : typeof x === "object" ? Object.values(x).flatMap(valuesIn) : [String(x)]);
 
 export async function overview(standing: StandingWork, tenant: string, input: Record<string, unknown>, own?: string) {
-  const s = standing.institutions, about = typeof input.about === "string" ? [...new Set(input.about.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])] : [], after = typeof input.after === "string" ? input.after : "";
+  const s = standing.institutions, about = typeof input.about === "string" ? [...new Set(input.about.toLowerCase().match(/[\p{L}\p{N}][\p{L}\p{N}\p{M}]*/gu) ?? [])] : [], after = typeof input.after === "string" ? input.after : "";
   const ids = await s.registryIds(tenant), from = after ? ids.indexOf(after) + 1 : 0, teams: Institution[] = [];
   let more: string | null = null;
   const dutiesOf = async (id: string): Promise<Mandate[]> => { const found: Mandate[] = []; for (const m of await standing.listed(tenant, `of\n${id}`)) found.push((await standing.mandate(tenant, m)).record); return found; };
@@ -32,7 +34,7 @@ export async function overview(standing: StandingWork, tenant: string, input: Re
     const i = (await s.read<Institution>(tenant, institutionThread(id))).record;
     if (!i || i.status !== "active") continue;
     // Each word, wherever it stands in what the team is and looks after.
-    if (about.length) { const said = JSON.stringify([i.title, i.manifest.roles, i.manifest.interactions, (await dutiesOf(id)).map((m) => m.terms)]).toLowerCase(); if (!about.every((w) => said.includes(w))) continue; }
+    if (about.length) { const said = valuesIn([i.title, i.manifest.roles, i.manifest.interactions, (await dutiesOf(id)).map((m) => m.terms)]).join("\n").toLowerCase(); if (!about.every((w) => said.includes(w))) continue; }
     if (teams.length === PAGE) { more = teams.at(-1)!.institutionId; break; }
     teams.push(i);
   }

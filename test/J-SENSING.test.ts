@@ -377,10 +377,10 @@ test("J-SENSING: a report that names what another team looks after is not taken 
     let n = 0;
     /** What the Expert was told on its way, and what its team has on record afterwards. */
     const run = async (answers: readonly Any[]) => {
-      let refused = 0, told = "";
+      let refused = 0, told = ""; const before = new Set(Object.keys((await app.state()).assignments));
       w.says = (q) => { const n = (q.match(/Invocation of team\.handoff failed/g) ?? []).length; if (n > refused) { refused = n; told = q; } return answers[Math.min(n, answers.length - 1)]!; };
       await hear(app, `${++n}`, {}, { type: "a" }); await l.turn(); await w.idle(app); await l.turn();
-      const done = Object.values((await app.state()).assignments).filter((x) => x.handoff && !x.execution.tools.includes("team_delegate")).at(-1)!;
+      const done = Object.values((await app.state()).assignments).filter((x) => !before.has(x.id) && x.handoff && !x.execution.tools.includes("team_delegate")).at(-1)!;
       return { refused, told, handoff: done.handoff as Any };
     };
     const names = `It changes what ${db} counts on`, thinks = (evidence: readonly string[], who = db) => ({ class: "downstream-effect", with: who, subject: "calls", because: "Fewer calls here mean more there", evidence, certainty: 0.6 });
@@ -420,7 +420,7 @@ test("J-SENSING: an Expert that answers in words hands over the same way, and a 
     const a = await start(app, "Alpha", shop("alpha"), held), b = await start(app, "Beta", shop("beta"), held);
     await give(app, a, { ...more, title: "Alpha duty", watches: on("shop/a") }); db = await give(app, b, { ...more, title: "Beta duty", serves: { kind: "policy", name: "Keep it clean" }, watches: on("shop/b") });
     let n = 0;
-    const run = async () => { await hear(app, `${++n}`, {}, { type: "a" }); await l.turn(); await w.idle(app); await l.turn(); return Object.values((await app.state()).assignments).filter((x) => x.handoff && !x.execution.tools.includes("team_delegate")).at(-1)!.handoff as Any; };
+    const run = async () => { const before = new Set(Object.keys((await app.state()).assignments)); await hear(app, `${++n}`, {}, { type: "a" }); await l.turn(); await w.idle(app); await l.turn(); return Object.values((await app.state()).assignments).filter((x) => !before.has(x.id) && x.handoff && !x.execution.tools.includes("team_delegate")).at(-1)!.handoff as Any; };
     w.says = () => ({ output: "Put right", unaffected: [db] });
     expect(await run()).toMatchObject({ disposition: "result", output: "Put right", unaffected: [db] });
     expect(asked.some((x) => x.includes("This is not taken yet") && x.includes("Beta duty, of Beta"))).toBe(true);
