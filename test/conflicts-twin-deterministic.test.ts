@@ -93,7 +93,7 @@ describe("CONF-4 deterministic: what an Expert suspects needs evidence, stays a 
     const hear = (more: Record<string, unknown>) => institutions.standing.conflicts.heard("local", { class: "incompatible-state", subject: "cache", because: "Suspected stale write", certainty: 0.65, evidence: [caseId], with: b, ...more }, { record, c, step: "look", holder: "Scout" });
     // As it is on record, and not as some page shows it.
     const all = async (): Promise<Conflict[]> => [...app.memory.threads.values()].flatMap((t) => [t.state, ...Object.values(t.state)]).filter((v): v is Conflict => !!v && typeof v === "object" && "class" in v && "between" in v && "standing" in v);
-    return { app, a, b, hear, all };
+    return { app, a, b, A, B, caseId, hear, all };
   };
   test("without a case on record, or with no honest certainty, it is refused and nothing is kept", async () => {
     const w = await between();
@@ -108,6 +108,14 @@ describe("CONF-4 deterministic: what an Expert suspects needs evidence, stays a 
     expect(all[0]!.talk!.map((t) => t.position)).toEqual(["insist", "yield"]);
     expect(all.map((c) => [c.standing, c.status, c.certainty, c.holds])).toEqual([["inferred", "open", 0.65, undefined]]);
     for (const id of [w.a, w.b]) expect(JSON.stringify((await go(w.app, "mandate.list", {})).mandates.find((m: { mandateId: string }) => m.mandateId === id).against ?? {})).toBe("{}");
+  });
+  test("the same matter with a team, worded differently about the same case, is one question; about another case it is another", async () => {
+    const w = await between(), other = (await go(w.app, "institution.open_case", { institutionId: w.A, text: "Look again", facts: { shelf: "B", stock: 1 } })).caseId as string;
+    await w.hear({ with: w.B, class: "downstream-effect", subject: "a step the other team owns" });
+    await w.hear({ with: w.B, class: "downstream-effect", subject: "a step that Beta owns" });
+    expect((await w.all()).map((c) => c.talk?.length)).toEqual([2]);
+    await w.hear({ with: w.B, class: "downstream-effect", subject: "what Beta stores", evidence: [other] });
+    expect(await w.all()).toHaveLength(2);
   });
   test("a suspicion about a clash that was seen leaves it as it was seen", async () => {
     const w = await between(), f = { class: "incompatible-state" as const, subject: "cache", because: "Seen on record", evidence: ["obs-1"], newer: w.b, between: [{ kind: "duty" as const, id: w.a, title: "Duty of Alpha", institution: "Alpha" }, { kind: "duty" as const, id: w.b, title: "Duty of Beta", institution: "Beta" }] };
