@@ -1272,7 +1272,7 @@ export class StandingWork {
   }
 
   // ── what a person owes an answer ──
-  async attention(tenant: string): Promise<{ readonly items: readonly AttentionItem[] }> { return { items: together(await this.owed(tenant)).sort((a, b) => a.at.localeCompare(b.at)) }; }
+  async attention(tenant: string): Promise<{ readonly items: readonly AttentionItem[] }> { return { items: together(await this.owed(tenant)).map(answerable).sort((a, b) => a.at.localeCompare(b.at)) }; }
   /** Every matter by itself, before those that are just alike are put together. */
   private async owed(tenant: string): Promise<AttentionItem[]> {
     const work = await this.work(tenant), items: AttentionItem[] = [], known = new Map<string, Institution>();
@@ -1320,7 +1320,7 @@ export class StandingWork {
       if (item) items.push(item);
     }
     for (const [id, kind] of Object.entries(work.matters ?? {})) {
-      if (kind === "conflict") { const c = await this.conflicts.read(tenant, id), item = c && this.conflicts.item(c); if (item) items.push(item); }
+      if (kind === "conflict") { const read = await this.conflicts.read(tenant, id), c = read && (read.decidedBy.holder ? read : await this.conflicts.again(tenant, read)), item = c && this.conflicts.item(c); if (item) items.push(item); }
       else { const c = await this.changes.read(tenant, id), item = c && (await this.changes.item(tenant, c)); if (item) items.push(item); }
     }
     return items;
@@ -1618,3 +1618,7 @@ function mandateItem(m: Mandate, institution: Institution, all: ReadonlyMap<stri
   return make("resource", w.kind === "unset" ? `How much ${w.resource} is there?` : `Allow ${w.amount} of ${w.resource}?`, w.kind === "unset" ? `${m.terms.title} needs ${w.amount}, and nobody has said how much there is` : `${m.terms.title} needs ${w.amount}. The limit is ${have!.amount}: ${have!.why}`, w.at,
     [{ id: "raise", label: `Allow ${w.amount}`, then: `The limit for everybody becomes ${w.amount}` }, stop], null);
 }
+
+/** An answer that is sure to be refused is not offered. Where nobody may settle a matter, it says what has to be done about that. */
+const answerable = (i: AttentionItem): AttentionItem => ((i.kind === "conflict" || i.kind === "resource") && i.who?.holder === ""
+  ? { ...i, choices: [], recommend: null, ifNothing: `${i.ifNothing}. Nobody answers for every side: let one person decide in each of these teams, or give them a team above both` } : i);

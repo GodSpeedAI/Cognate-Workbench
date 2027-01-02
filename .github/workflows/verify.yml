@@ -28,7 +28,7 @@ jobs:
         with:
           bun-version: 1.4.0
       - uses: extractions/setup-just@dd310ad5a97d8e7b41793f8ef055398d51ad4de6 # v2
-      - uses: GodSpeedAI/SEA-Forge/.github/actions/release-guard@27d0d5d2e2415d53f083ef0d9466a7980d9ad938
+      - uses: GodSpeedAI/SEA-Forge/.github/actions/release-guard@4eab1d4aaf4436028f3bc8f18833e77a0b61e1b4
       - run: bun install --frozen-lockfile
       - name: Cognate pins (exact versions, npm registry only)
         run: bun run scripts/check-cognate-pins.ts

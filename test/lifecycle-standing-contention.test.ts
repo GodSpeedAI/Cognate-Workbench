@@ -233,8 +233,9 @@ test("VER-1-04: conflicts.answer and resource decisions enforce current-binding 
     const attn = await l.institutions.standing.attention("local");
     const resItem = attn.items.find((i) => i.kind === "resource")!;
     expect(resItem.who.institution).toBe("No team above both");
-    // Unresolved decider must refuse all choices on the contested resource item.
-    expect(resItem.choices.map((c) => c.id)).toEqual(["first", "after"]);
+    // Nobody may decide: no choice is offered, and one that is sent all the same is refused.
+    expect(resItem.choices).toEqual([]);
+    expect(resItem.ifNothing).toContain("Nobody answers for every side");
     for (const choice of ["first", "after"]) {
       await expect(
         l.institutions.standing.answer({ item: resItem.id, choice, expectedDigest: resItem.digest }, { tenant: "local", actor: { id: "operator", kind: "user" } } as never),

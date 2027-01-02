@@ -164,3 +164,40 @@ test("J-CONFLICTS review: half a minute is not a whole day", async () => {
     expect(await matters(app)).toEqual([]);
   });
 }, T);
+
+test("J-CONFLICTS review: a clash with a whole team or with a role is put to the one person who answers for both, and to nobody otherwise", async () => {
+  await withExpertApp(quiet, async (app) => {
+    const l = loop(app), { conflicts } = l.institutions.standing;
+    const mine = await team(app, "Mine"), same = await team(app, "Same"), other = await team(app, "Other", "Bo");
+    const id = await give(app, mine, duty("Mine"));
+    const against = async (kind: "team" | "role", institutionId: string, subject: string) => (await conflicts.raise("local", {
+      class: "authority-conflict", between: [{ kind: "duty", id, title: "Mine", institution: "Mine" }, { kind, id: kind === "team" ? institutionId : `${institutionId}/Manager`, title: "Them", institution: "Them" }], subject, because: "It reroutes their step", evidence: [],
+    }, { standing: "inferred", certainty: 0.4 }))!.id;
+    for (const kind of ["team", "role"] as const) {
+      const ask = await against(kind, same, `their step, a ${kind}`).then(async (c) => (await matters(app)).find((i) => i.id === `conflict:${c}`));
+      expect(ask!.who.holder).toBe("Mara");
+      expect(ask!.choices.map((c: Any) => c.id)).toContain("accept");
+      await answer(app, ask!, "accept");
+      expect((await matters(app)).some((i) => i.id === ask!.id)).toBe(false);
+    }
+    // Two people: neither decides for the other, so nothing is offered, and an answer sent all the same is refused.
+    const c = await against("team", other, "the step of the others"), ask = (await matters(app)).find((i) => i.id === `conflict:${c}`)!;
+    expect(ask.who.holder).toBe("");
+    expect(ask.choices).toEqual([]);
+    expect(ask.ifNothing).toContain("Nobody answers for every side");
+    await expect(conflicts.answer("local", c, "accept", "operator")).rejects.toThrow(/No authorized decider/);
+    // A program settles there, and two people are in the team: it is not said who of them answers for it.
+    const several = await start(app, "Several", shop("several", { policies: [{ name: "Purpose of Several" }], roles: [...machine().roles, { name: "Helper" }] }), [...machineHeld, holds("Helper", "person", "Bo", "", "bo")]);
+    await expect(conflicts.answer("local", await against("team", several, "the step of several"), "accept", "operator")).rejects.toThrow(/No authorized decider/);
+    // The same name on two accounts is not one person.
+    const twin = await start(app, "Twin", shop("twin", { policies: [{ name: "Purpose of Twin" }] }), [...machineHeld.slice(0, 2), holds("Manager", "person", "Mara", "", "another-mara")]);
+    const t = await against("team", twin, "the step of the twin");
+    await expect(conflicts.answer("local", t, "accept", "operator")).rejects.toThrow(/No authorized decider/);
+    // Once one person answers for both, the same matter can be answered, and is shown so.
+    const revision = (await go(app, "institution.read", { institutionId: other })).institution.revision;
+    await go(app, "institution.rebind", { institutionId: other, expectedRevision: revision, role: "Manager", binding: holds("Manager", "person", "Mara", "", "operator") });
+    const now = (await matters(app)).find((i) => i.id === `conflict:${c}`)!;
+    expect(now.who.holder).toBe("Mara");
+    expect(now.choices.length).toBeGreaterThan(0);
+  });
+}, T);
