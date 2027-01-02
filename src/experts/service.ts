@@ -145,8 +145,8 @@ export class ExpertsService {
   mayStaffTeam?: (tenant: string, teamId: string) => Promise<boolean>;
   /** Whether work bound to a standing duty may still be given out, and under which of its terms. Set by the institutions. */
   mayDispatch?: (tenant: string, mandate: { readonly mandateId: string; readonly caseId: string }) => Promise<Dispatch | undefined>;
-  /** What a return leaves open about other teams. It is taken either way. `root` is the work it is part of; `settled` is what others in that work said of other teams. Set by the institutions. */
-  mayReturn?: (tenant: string, given: { readonly root: string; readonly checks: boolean; readonly words: readonly string[]; readonly conflicts: readonly Record<string, unknown>[]; readonly settled: readonly string[] }) => Promise<Unsaid | undefined>;
+  /** What a return leaves open about other teams. It is taken either way. `root` is the work it is part of; `settled` is what this Expert said does not meet its work, `raised` what others in that work raised. Set by the institutions. */
+  mayReturn?: (tenant: string, given: { readonly root: string; readonly checks: boolean; readonly words: readonly string[]; readonly conflicts: readonly Record<string, unknown>[]; readonly settled: readonly string[]; readonly raised: readonly Record<string, unknown>[] }) => Promise<Unsaid | undefined>;
   constructor(readonly service: RuntimeService, readonly systemCaller: Caller) {}
   async unfinished(tenant: string): Promise<boolean> { return Object.values((await this.state(tenant)).assignments).some(isUnfinished); }
   /** Work that is being stopped because access was withdrawn, so that its record says that and not that a person cancelled it. */
@@ -600,7 +600,8 @@ export class ExpertsService {
         const before=invoking.handoff?.runId===ctx.runId ? invoking.handoff:null;
         unsaid=await this.mayReturn(ctx.tenant,{root,checks:!!invoking.reviews || !!invoking.execution.checks,
           words:[wordsOf(input),wordsOf({...before})],
-          settled:[...listed(input.unaffected),...(before?.unaffected ?? []),...others.flatMap(a=>[...(a.handoff!.unaffected ?? []),...conflictsOf(a.handoff).flatMap(c=>typeof c.with==="string" ? [c.with]:[])])],
+          // What others say of their own work settles nothing for this one. What they raised does, if it can be taken up.
+          settled:[...listed(input.unaffected),...(before?.unaffected ?? [])],raised:others.flatMap(a=>conflictsOf(a.handoff)),
           conflicts:[...conflictsOf(before),...conflictsOf(saidOf(input))]});
       }
     }
@@ -843,7 +844,7 @@ export class ExpertsService {
           const {uncertainties:unread,...offers}=saidOf(input);
           const h: Handoff={assignmentId:a.id,expertId:a.expertId,runId:ctx.runId!,disposition:input.disposition as Handoff["disposition"],output:text(input.output,"output",MAX_REPORT),artifacts:listed(input.artifacts),evidence:listed(input.evidence),uncertainties:[...listed(input.uncertainties),...unread],failures:listed(input.failures),followUp:listed(input.followUp),...(Array.isArray(input.claims) && input.claims.length ? {claims:listed(input.claims)}:{}),...offers,...(Array.isArray(input.unaffected) && input.unaffected.length ? {unaffected:listed(input.unaffected)}:{})};
           const before=a.handoff?.runId===ctx.runId ? a.handoff:null;
-          if(a.stepId && a.reviews)a.verdict=found(!before,h.disposition,a.verdict ?? undefined,input.verdict);
+          if(a.stepId && a.reviews)a.verdict=found((before ?? h).disposition,before ? a.verdict ?? undefined:undefined,input.verdict);
           a.handoff=withOpen(before ? added(before,h):h,unsaid?.notes ?? []);
           // The report is taken. What it left open is asked beside it, twice at most.
           if(!unsaid || (a.sentBack ?? 0)>=ASKED)return {ok:true};

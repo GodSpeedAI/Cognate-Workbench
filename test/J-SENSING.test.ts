@@ -489,5 +489,9 @@ test("J-SENSING: nothing an Expert says after its report replaces it, and a coor
     how = "coordinator"; w.says = () => ({ output: "Looked." });
     const second = (await run()).find((x) => x.execution.tools.includes("team_delegate"))!;
     expect(second.handoff).toMatchObject({ output: `This changes what ${db} counts on`, uncertainties: open });
+    // What an Expert could not say in a readable way reaches nobody, so the coordinator that names the same team is asked all the same.
+    w.says = () => ({ output: "Looked.", conflict: { class: "downstream-effect", with: db, subject: "calls", because: "They share a till", evidence: ["case-made-up"], certainty: 0.6 } });
+    const third = (await run()).find((x) => x.execution.tools.includes("team_delegate"))!;
+    expect(third.handoff!.uncertainties).toEqual(open);
   }, { rawCoordinator: true });
 }, T);

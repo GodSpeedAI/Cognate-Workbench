@@ -50,15 +50,12 @@ export function withOpen(h: Handoff, notes: readonly string[]): Handoff {
   return { ...rest, uncertainties: both(h.uncertainties.filter((u) => !was.includes(u)), notes), ...(notes.length ? { open: [...notes] } : {}) };
 }
 /**
- * What a checker has found so far. `before` is what it found in this run already, `said` what it says now. Whoever says both has not
- * found that it holds, and that counts however the later return calls itself. A first return that is no result finds nothing.
+ * What a checker has found so far. `how` is how its report says the work ended, `before` what it found until now, `said` what it says
+ * now. A "fails" counts whenever it is said and nothing takes it back. A "holds" counts only in a report that is a result.
  */
-export function found(first: boolean, disposition: Handoff["disposition"], before: "holds" | "fails" | undefined, said: unknown): "holds" | "fails" | undefined {
-  const now = said === "holds" || said === "fails" ? said : undefined;
-  if (first) {
-    if (disposition !== "result") return undefined;
-    if (!now) throw new Error('You were asked to check work. Add verdict "holds" or "fails"');
-    return now;
-  }
-  return before && now && before !== now ? "fails" : before ?? now;
+export function found(how: Handoff["disposition"], before: "holds" | "fails" | undefined, said: unknown): "holds" | "fails" | undefined {
+  if (before === "fails" || said === "fails") return "fails";
+  if (how !== "result") return undefined;
+  if (before === "holds" || said === "holds") return "holds";
+  throw new Error('You were asked to check work. Add verdict "holds" or "fails"');
 }

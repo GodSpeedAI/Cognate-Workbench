@@ -556,7 +556,7 @@ export class Conflicts {
    * work and another team's has to be readable, and a duty of another team that it names has to be either in `conflict` or in
    * `unaffected`: in the words of a report alone, the other team never hears of it.
    */
-  async unheard(tenant: string, by: { readonly record: Institution; readonly c: InstitutionCase; readonly checks: boolean }, said: { readonly words: readonly string[]; readonly conflicts: readonly Record<string, unknown>[]; readonly settled: readonly string[] }): Promise<Unsaid | undefined> {
+  async unheard(tenant: string, by: { readonly record: Institution; readonly c: InstitutionCase; readonly checks: boolean }, said: { readonly words: readonly string[]; readonly conflicts: readonly Record<string, unknown>[]; readonly settled: readonly string[]; readonly raised: readonly Record<string, unknown>[] }): Promise<Unsaid | undefined> {
     const readable: Record<string, unknown>[] = [], tell: string[] = [], notes: string[] = [], unread: { readonly raw: Record<string, unknown>; readonly why: string }[] = [];
     for (const raw of said.conflicts) {
       try { await this.understood(tenant, raw, by); readable.push(raw); }
@@ -571,7 +571,10 @@ export class Conflicts {
     }
     const done = (): Unsaid | undefined => (tell.length ? { tell: tell.join(". "), notes } : undefined);
     if (by.checks) return done(); // Whoever checks repeats what it was given to check.
-    const known = new Set([...said.settled, ...said.conflicts.flatMap((x) => (typeof x.with === "string" ? [x.with] : [])), ...(by.c.origin?.kind === "mandate" ? by.c.origin.chain : [])].map(low)), named: string[] = [];
+    const taken: string[] = [];
+    for (const raw of said.raised) if (typeof raw.with === "string") try { await this.understood(tenant, raw, by); taken.push(raw.with); }
+    catch (error) { if (!(error instanceof Error) || error.message === "stopped") throw error; } // The other team never hears of that one.
+    const known = new Set([...said.settled, ...taken, ...said.conflicts.flatMap((x) => (typeof x.with === "string" ? [x.with] : [])), ...(by.c.origin?.kind === "mandate" ? by.c.origin.chain : [])].map(low)), named: string[] = [];
     for (const id of new Set(said.words.join("\n").match(/mandate-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/g) ?? [])) {
       const m = known.has(id) || named.length === 5 ? undefined : await this.duty(tenant, id);
       if (m?.status === "active" && m.institutionId !== by.record.institutionId && !known.has(low(m.institutionId))) named.push(`${id} (${m.terms.title}, of ${(await this.there(tenant, m.institutionId)).title})`);

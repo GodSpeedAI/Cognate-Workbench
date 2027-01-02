@@ -50,12 +50,13 @@ test("another team is found in whatever field it is named", () => {
   for (const field of ["proposal", "unaffected"]) expect(wordsOf({ [field]: ["mandate-x"] })).not.toContain("mandate-x");
 });
 
-test("whoever checks and says both has not found that it holds, however the later return calls itself", () => {
-  for (const how of ["result", "abstained", "declined"] as const) {
-    for (const [before, now, is] of [["holds", "fails", "fails"], ["fails", "holds", "fails"], ["holds", "holds", "holds"], ["holds", undefined, "holds"], ["fails", undefined, "fails"]] as const) expect(found(false, how, before, now)).toBe(is);
+test("a check holds only in a result in which nobody said that it fails, in whatever order it is said", () => {
+  const hows = ["result", "abstained", "declined"] as const, words = ["holds", "fails", undefined] as const;
+  for (const how of hows) for (const one of words) for (const two of words) for (const three of words) {
+    const all = [one, two, three], run = () => all.reduce<"holds" | "fails" | undefined>((before, said) => found(how, before, said), undefined);
+    if (how === "result" && one === undefined) expect(run).toThrow("You were asked to check work");
+    else expect(run()).toBe(all.includes("fails") ? "fails" : how === "result" ? "holds" : undefined);
   }
-  expect([found(true, "result", "fails", "holds"), found(true, "abstained", undefined, "holds")]).toEqual(["holds", undefined]); // Another attempt starts afresh.
-  expect(() => found(true, "result", undefined, "perhaps")).toThrow("You were asked to check work");
 });
 
 test("no other code puts one report in the place of another", async () => {
