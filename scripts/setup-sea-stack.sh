@@ -11,18 +11,18 @@
 # No credentials are used: the sources are public and fetched anonymously. To bump a pin, change the version and digest together.
 set -euo pipefail
 
-SEA_FORGE_VERSION=0.14.4
-SEA_FORGE_REV=04d97e0f1bfd4a709fb98dbcc5d1024f6c703f1d   # SEA-Forge v0.14.4
+SEA_FORGE_VERSION=0.15.0
+SEA_FORGE_REV=a497f00902c8c92fe75bac88583755cb1f5017e9   # SEA-Forge v0.15.0
 SEA_STACK_NEED_SEAMS="${SEA_STACK_NEED_SEAMS:-1}"
 REALITYTRACE_VERSION=0.7.0
 DOMAINFORGE_VERSION=0.25.1                                                              # minimum compatible 0.25.x (>=0.25.1, <0.26.0)
 SWE_SEED_REV=a783e87525e28514d7f79257821113f6929b47fe   # SWE_SEED 0.2.0
 
-# One digest per architecture, from the release's SHA256SUMS (SF 0.14.4, RT 0.7.0, DF 0.25.1).
+# One digest per architecture, from the release's SHA256SUMS (SF 0.15.0, RT 0.7.0, DF 0.25.1).
 case "$(uname -m)" in
   x86_64|amd64)
     SF_ARCH=x86_64-unknown-linux-gnu
-    SF_SHA256=84952373d8801c16e5e3cf2ea9046ae9ef5d2a6098e38d77653f588f82fe5cf7   # sea-forge-0.14.4-x86_64-unknown-linux-gnu.tar.gz
+    SF_SHA256=cd3fa4468f891937ee40040599b0afa8a73e4b11a41487ce7973ee099ed9d552   # sea-forge-0.15.0-x86_64-unknown-linux-gnu.tar.gz
     RT_ARCH=x86_64-unknown-linux-gnu
     RT_SHA256=82b1c2353c6be67b075bb1f3a8933c7206c32ef476256cd71d74986f08697cda   # realitytrace-0.7.0-x86_64-unknown-linux-gnu.tar.gz
     DF_ARCH=x86_64-unknown-linux-gnu
@@ -30,7 +30,7 @@ case "$(uname -m)" in
     ;;
   aarch64|arm64)
     SF_ARCH=aarch64-unknown-linux-gnu
-    SF_SHA256=7f2f17effbc20896b2d16f08468c52b8d6c732be05ca7147bf587007cb4c59e9   # sea-forge-0.14.4-aarch64-unknown-linux-gnu.tar.gz
+    SF_SHA256=2e356bb74dcd30fc36316fe56d751fa9197a9f03ba645a66c6f153771ab4daf4   # sea-forge-0.15.0-aarch64-unknown-linux-gnu.tar.gz
     RT_ARCH=aarch64-unknown-linux-gnu
     RT_SHA256=30de0205991cf4d9df3210424728afeeb3f26fbc25887c3249319cc7f1fe08db   # realitytrace-0.7.0-aarch64-unknown-linux-gnu.tar.gz
     DF_ARCH=aarch64-unknown-linux-gnu
