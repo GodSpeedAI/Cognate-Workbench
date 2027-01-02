@@ -568,14 +568,29 @@ export class InstitutionsService {
   private async movable(tenant: string, record: Institution, next: Revision): Promise<void> {
     for (const id of await this.standing.openCases(tenant)) {
       const c = (await this.read<InstitutionCase>(tenant, caseThread(id))).record;
-      const why = c && c.institutionId === record.institutionId && !c.closed && c.status !== "done" ? this.fixed(c, next) : undefined;
-      if (why) throw new Error(`${id} ${why}. Finish or close it first, or change who holds the role for new cases only`);
+      if (!c || c.institutionId !== record.institutionId || c.closed || c.status === "done") continue;
+      const no = (why: string) => new Error(`${id} ${why}. Finish or close it first, or change who holds the role for new cases only`);
+      if (c.permits?.accept) throw no("was accepted from another machine for the team as it was");
+      if (next.items.some((item) => { const done = stepsOf(item, c).filter(settled).length; return done > 0 && done < item.interactions.length; })) throw no("has done part of a stage that would now be one");
     }
   }
-  /** Why a case that was begun cannot go on with these holders. */
-  private fixed(c: InstitutionCase, next: Revision): string | undefined {
-    if (c.permits?.accept) return "was accepted from another machine for the team as it was";
-    return next.items.some((item) => { const done = stepsOf(item, c).filter(settled).length; return done > 0 && done < item.interactions.length; }) ? "has done part of a stage that would now be one" : undefined;
+  /**
+   * Lets a case that needs somebody else go on with who holds the roles now, or says why it keeps who it began with. Only
+   * who does what has not begun may differ: nothing is called back, given out again, left out or credited to somebody else.
+   */
+  private renamed(record: Institution, c: InstitutionCase): string | undefined {
+    const was = revisionOf(record, c.revision), now = revisionOf(record, record.revision), way = (r: Revision) => canonicalJson([r.without ?? [], r.always ?? [], r.items.map((i) => i.interactions)]);
+    if (was.revision === now.revision) return undefined;
+    if (c.permits?.accept) return "it was accepted from another machine for the team as it was";
+    if (way(was) !== way(now)) return "how the team works has changed since";
+    const other = new Set(now.bindings.filter((b) => canonicalJson(b) !== canonicalJson(was.bindings.find((x) => x.role === b.role))).map((b) => b.role));
+    const theirs = was.items.flatMap((item, n) => (item.interactions.some((id) => other.has(record.manifest.interactions.find((i) => i.id === id)!.performed_by)) ? [{ item, n: String(n) }] : []));
+    const begun = theirs.find(({ item, n }) => { const steps = stepsOf(item, c); return steps.some((s) => s.status !== "pending" && s.status !== "failed" && s.status !== "skipped") || (c.runs[n] !== undefined && !steps.some((s) => s.status === "failed")); });
+    if (begun) return `who does ${begun.item.interactions.join(", ")} has changed since, and that has begun`;
+    // What SEA-Forge said about somebody else's work is asked anew. What failed is asked anew in any case.
+    for (const { item } of theirs) { const asked = c.permits?.[stepPermit(item)]; if (asked && !stepsOf(item, c).some((s) => s.status === "failed")) c.permits![stepPermit(item)] = { try: (asked.try ?? 1) + 1 }; }
+    c.revision = now.revision;
+    return undefined;
   }
   private async revised(ctx: HandlerContext, record: Institution, version: number, next: Revision): Promise<void> {
     const was = bindingsOf(record).filter((b) => b.substrate === "institution").map((b) => b.participant), active = record.status === "active";
@@ -790,13 +805,10 @@ export class InstitutionsService {
 
   async advanceCall(input: Input, ctx: HandlerContext) {
     const { record } = await this.institution(ctx.tenant, input.institutionId);
-    const { record: c, version: read } = await this.caseOf(ctx.tenant, record, input.caseId);
-    let version = read;
+    const { record: c, version } = await this.caseOf(ctx.tenant, record, input.caseId);
     if (record.status !== "active") throw new Error(`This institution is ${record.status}`);
     if (c.closed) throw new Error("This case was closed. Open a new one");
-    // It stopped because it needs somebody else, so it goes on with whoever holds the roles now.
-    const others = c.status === "stopped" && c.another === true && c.revision !== record.revision, why = others ? this.fixed(c, revisionOf(record, record.revision)) : undefined;
-    if (why) throw new Error(`This case ${why}, so it cannot go on with other people. Close it and open a new one`);
+    let kept: string | undefined;
     // A person may supply a fact that was missing. What is already on record is not rewritten.
     for (const [key, value] of Object.entries(readFacts(input.facts))) if (!Object.hasOwn(c.facts, key)) c.facts[key] = value;
     if (c.status === "stopped") {
@@ -804,7 +816,7 @@ export class InstitutionsService {
       // What a stopped case gave back may be somebody else's by now.
       const short = c.origin?.kind !== "mandate" && c.claims && (await this.cells?.short(c.claims));
       if (short) throw new Error(`${short}. Try again when it is free`);
-      if (others) await this.carry(ctx, record, c, async () => { version = await this.write(ctx.tenant, caseThread(c.caseId), c, version); });
+      if (c.another) kept = this.renamed(record, c);
       // Trying again: what failed goes back to the start, with a new run for a stage.
       const { assignments } = await this.experts.state(ctx.tenant);
       for (const [n, item] of revisionOf(record, c.revision).items.entries()) {
@@ -821,7 +833,7 @@ export class InstitutionsService {
       }
       c.status = "running"; c.reason = "";
     }
-    await this.advance(record, c, version, ctx);
+    await this.advance(record, c, version, ctx, undefined, kept);
     return { institutionId: record.institutionId, caseId: c.caseId, status: c.status, reason: c.reason };
   }
 
@@ -873,8 +885,8 @@ export class InstitutionsService {
       const selfCellId = this.cells ? await this.cells.selfCellId() : undefined;
       const who = bad ? [] : whoWould(interaction, revision.bindings, selfCellId, ctx.actor.id), mine = barredBy(record.manifest, revision.bindings, c, id, who, false, selfCellId);
       const theirs = bad || mine ? undefined : upTo(await this.lineage(ctx.tenant, c), who, selfCellId);
-      if (theirs) throw new Error(`You are to do ${theirs.step.id} for ${theirs.team}, which this is for, and nobody checks or settles what they worked on, so ${id} needs somebody else. Nothing was recorded. Somebody else can answer it, or name another holder for ${interaction.performed_by} here, or for ${theirs.step.performed_by} there`);
-      if (mine) throw new Error(`You had a hand in ${mine.id}, and nobody checks or settles what they worked on, so ${id} needs somebody else. Nothing was recorded. Somebody else can answer it, or name another person for ${interaction.performed_by}`);
+      if (theirs) throw new Error(`You are to do ${theirs.step.id} for ${theirs.team}, which this is for, and nobody checks or settles what they worked on, so ${id} needs somebody else. Nothing was recorded, and it still waits for ${interaction.performed_by}`);
+      if (mine) throw new Error(`You had a hand in ${mine.id}, and nobody checks or settles what they worked on, so ${id} needs somebody else. Nothing was recorded, and it still waits for ${interaction.performed_by}`);
       // The approved model asks for something to show for it. Without that it is not done, whoever says so.
       if (decision === "done" && interaction.evidence && !note.trim()) throw new Error(`Say what shows it: ${interaction.evidence}`);
       const workers = [...new Set([...(step.workers ?? []), `actor:${ctx.actor.id.trim()}`])];
@@ -887,14 +899,14 @@ export class InstitutionsService {
   }
 
   /** Takes the case as far as it can go now, and saves it. A stage that was given out is waited for, not repeated. */
-  async advance(record: Institution, c: InstitutionCase, version: number, ctx: HandlerContext, kept?: string): Promise<void> {
-    await this.move(record, c, version, ctx, kept);
+  async advance(record: Institution, c: InstitutionCase, version: number, ctx: HandlerContext, kept?: string, people?: string): Promise<void> {
+    await this.move(record, c, version, ctx, kept, people);
     await this.standing.moved(record, c, ctx);
   }
-  private async move(record: Institution, c: InstitutionCase, version: number, ctx: HandlerContext, kept?: string): Promise<void> {
+  private async move(record: Institution, c: InstitutionCase, version: number, ctx: HandlerContext, kept?: string, people?: string): Promise<void> {
     let at = version, last = kept;
     // Looking again at work that has not moved writes nothing.
-    const save = async () => { const next = canonicalJson(c); if (next === last) return; at = await this.write(ctx.tenant, caseThread(c.caseId), c, at); last = next; };
+    const save = async () => { if (people && c.another) c.reason = `${c.reason.replace(/\. This case keeps who it began with.*$/s, "")}. This case keeps who it began with, because ${people}. Close it and open a new one to use the others`; const next = canonicalJson(c); if (next === last) return; at = await this.write(ctx.tenant, caseThread(c.caseId), c, at); last = next; };
     if (c.status === "done" || c.status === "stopped") return save();
     delete c.another;
     const revision = revisionOf(record, c.revision);

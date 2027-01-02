@@ -161,8 +161,7 @@ function One({ view, state, workspaceId, busy, act, onObserve, onOpenExpert, onS
                   <label>{editing.substrate === "program" ? "What it checks" : "Instructions (optional)"}<textarea rows={2} maxLength={2000} value={editing.instructions} onChange={(e) => setEditing({ ...editing, instructions: e.target.value })} /></label>
                   {editing.substrate === "program" && <p className="experts-muted">{PROGRAM_HELP}</p>}
                 </>}
-                <div className="experts-actions"><button type="button" className="global-panel-btn primary" disabled={busy} onClick={() => void act("institution.rebind", { institutionId, role: r.role, binding: editing, expectedRevision: institution.revision }, "Changed. Cases already open keep who they started with.").then((ok) => { if (ok) setEditing(undefined); })}>Save</button>
-                  {institution.status === "active" && <button type="button" className="global-panel-btn" disabled={busy} onClick={() => void act("institution.rebind", { institutionId, role: r.role, binding: editing, expectedRevision: institution.revision, openCases: "move" }, "Changed, also for the cases already open.").then((ok) => { if (ok) setEditing(undefined); })}>Save, also for open cases</button>}</div>
+                <div className="experts-actions"><button type="button" className="global-panel-btn primary" disabled={busy} onClick={() => void act("institution.rebind", { institutionId, role: r.role, binding: editing, expectedRevision: institution.revision }, "Changed. Cases already open keep who they started with.").then((ok) => { if (ok) setEditing(undefined); })}>Save</button></div>
               </div>
             )}
           </li>
