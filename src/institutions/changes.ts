@@ -361,6 +361,9 @@ export class Changes {
       case "capability.need": {
         const role = words(terms.role, "The role", 100), b = bindingsOf(mine).find((x) => x.role === role);
         if (!b) throw new Error(`${mine.title} has no role called ${role}`);
+        const named = terms.binding as { substrate?: unknown; participant?: unknown } | undefined;
+        // A team that is named has to be there. One on another machine is looked for when it is asked.
+        if (named?.substrate === "institution" && !String(named.participant).startsWith("cell:")) await team(String(named.participant));
         if (terms.binding) return { ...c, target: { id: mine.institutionId, title: mine.title }, version: mine.revision, terms: { role, binding: this.institutions.fits(mine, { ...(terms.binding as object), role }).find((x) => x.role === role) as unknown as Input }, base: sha256({ revision: mine.revision, status: mine.status }) };
         const fit = await this.institutions.fit(tenant, mine, role);
         return { ...c, target: { id: mine.institutionId, title: mine.title }, version: mine.revision, terms: { role, binding: fit.binding as unknown as Input, chosen: fit.because }, base: sha256({ revision: mine.revision, status: mine.status }) };

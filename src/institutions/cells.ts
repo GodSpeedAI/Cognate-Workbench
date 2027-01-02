@@ -341,7 +341,8 @@ export class Cells {
    */
   private async leave(asked: Question, turn: number, about: About, mustBeFresh = false, waitMs = SOON_MS): Promise<{ readonly allowed: Held } | { readonly refused: string } | { readonly waiting: string } | { readonly stale: true; readonly backoff?: number }> {
     const port = this.authority;
-    if (!port) return { waiting: "Waiting: SEA-Forge, which decides about work between machines, is switched off here" };
+    // Switched off is not out of reach: nobody will decide, so there is nothing to wait for.
+    if (!port) return { refused: OFF };
     const q: Question = turn === 1 ? asked : { ...asked, id: `${asked.id}-${turn}` }, wait = (await this.records()).waits?.[q.id], before = wait?.q ?? this.#asked.get(q.id)?.q;
     const forget = async () => { this.#asked.delete(q.id); if (wait) await this.change((r) => { delete r.waits![q.id]; }); };
     // Asked before with something else in it. A yes to that is no yes to this.
@@ -488,7 +489,7 @@ export class Cells {
   async ask(participant: string, ask: Ask, sent: Held, childId?: string): Promise<Said> {
     const host = await this.host(participant), key = said(participant, ask.requestId);
     if (!host) return { refused: LEFT };
-    if (!this.authority) return { waiting: "Waiting: SEA-Forge, which decides about work between machines, is switched off here" };
+    if (!this.authority) return { refused: OFF };
     // Whether a permission that ran out still covers this is for the other cell to say: it knows what it had accepted in time.
     const at = this.#said.get(key) ?? { said: { waiting: `Asked ${host.name}` } as Said, next: 0, wait: 1_000, asking: false, shape: "", at: 0 };
     this.#said.set(key, at); at.at = this.now();
