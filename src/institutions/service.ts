@@ -288,7 +288,11 @@ export class InstitutionsService {
       mandateAllowsOverview: own && granted ? await this.standing.lets(ctx.tenant, own.institutionId, "organization.overview") : false,
     });
     if (!own || !decision.allowed) throw new Error(decision.reason);
-    return overview(this.standing, ctx.tenant, { about: input.about, after: input.after, ...(input.suppose === undefined ? {} : { suppose: input.suppose }) }, own.institutionId);
+    const look = (about: unknown) => overview(this.standing, ctx.tenant, { about, after: input.after, ...(input.suppose === undefined ? {} : { suppose: input.suppose }) }, own.institutionId);
+    const seen = await look(input.about);
+    if (seen.teams.length || input.after || typeof input.about !== "string" || !input.about.trim()) return seen;
+    // Nothing found reads like an organization with nobody in it. What is there is shown, and that the words were not found is said.
+    return { note: `No team or standing responsibility has all of these words in it: ${input.about.trim().slice(0, 200)}. This is the whole organization instead.`, ...await look("") };
   }
   /** An Orchestrator's request for help from another active team, strictly governed by team_ask and case.open allowance. */
   private async askedByOrchestrator(raw: unknown, ctx: HandlerContext): Promise<unknown> {

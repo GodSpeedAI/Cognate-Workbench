@@ -450,6 +450,16 @@ describe("TWIN-3, TWIN-4, TWIN-5: mandatory standings, human/orchestrator simula
             { assignmentId, ...input },
             { tenant: "local", actor: { id: "agent", kind: "agent" } },
           );
+        // Words are looked for one by one, in the standing duties as well.
+        const everyone = (await agentCall("as-permitted")).teams.length, found = await agentCall("as-permitted", { about: "WATCH alpha" });
+        expect(everyone).toBeGreaterThan(1);
+        expect(found.teams.map((t: Any) => t.id)).toEqual([A]);
+        expect(found.note).toBeUndefined();
+        // Words nobody uses: an empty organization would be a false answer. All of it is shown, and that they were not found is said.
+        const none = await agentCall("as-permitted", { about: "organization.read entries" });
+        expect(none.note).toContain("organization.read entries");
+        expect(none.teams).toHaveLength(everyone);
+        expect(none.duties.length).toBeGreaterThan(0);
 
         const agentSim1 = await agentCall("as-permitted", { suppose: supposePayload });
         expect(agentSim1.supposed.standing).toBe("hypothetical");
