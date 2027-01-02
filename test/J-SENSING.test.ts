@@ -416,6 +416,12 @@ test("J-SENSING: a report stays as it was written, and what it leaves open about
     expect(short.handoff.uncertainties).toContain("How often");
     expect(short).toMatchObject({ questions: 2, handoff: { disposition: "result", output: `${names}\n\nAdded later:\nDone.`, uncertainties: open } });
     expect((await run([{ output: names }, { output: "It does not.", unaffected: [db] }])).handoff).toMatchObject({ output: `${names}\n\nAdded later:\nIt does not.`, uncertainties: [], unaffected: [db] });
+    // Work that was declined stays declined, and a team named among the failures is asked about as well.
+    expect(await run([{ disposition: "declined", output: "Not mine.", failures: [names] }, { output: "It does not.", unaffected: [db] }])).toMatchObject({ questions: 1, handoff: { disposition: "declined", output: "Not mine.\n\nAdded later:\nIt does not.", uncertainties: [] } });
+    // Saying that the two do not meet does not hide what it says elsewhere, and a conflict in no form at all costs no report.
+    const torn = await run([{ output: "Looked.", unaffected: [db], conflicts: [{ ...thinks([]), because: "They share a till" }, "and a door"] }]);
+    expect(torn).toMatchObject({ questions: 2, handoff: { disposition: "result", output: "Looked." } });
+    expect(JSON.stringify(torn.handoff.uncertainties)).toMatch(/share a till.*and a door/s);
     // Something else it found settles nothing about the duty it names, and what it did say is still taken up.
     const c = await start(app, "Gamma", shop("gamma"), held), dc = await give(app, c, { ...more, title: "Gamma duty", serves: { kind: "policy", name: "Keep it clean" }, watches: on("shop/c") });
     const evidence = [Object.keys((await l.institutions.standing.work("local")).open)[0] ?? (await go(app, "institution.read", { institutionId: a })).cases[0].caseId];
@@ -462,7 +468,7 @@ test("J-SENSING: nothing an Expert says after its report replaces it, and a coor
     const names = (request.tools ?? []).map((t) => t.name), leads = names.includes("team_delegate"), last = String(request.messages.at(-1)!.content);
     if (!names.includes("expert_return")) return w.responder(route, request);
     if (how === "expert" && !leads && last.includes("One thing is still open")) return say("Sorry.");
-    if (how === "long" && !leads) return say(last.includes("One thing is still open") ? "Sorry, shortened." : "x".repeat(21_000));
+    if (how === "long" && !leads) return say(last.includes("One thing is still open") ? "Sorry, shortened." : `${"x".repeat(21_000)} ${db}`);
     if (!leads) return w.responder(route, request);
     const reply = await lead.responder(route, request);
     return how === "coordinator" && !reply.toolCalls.length ? say(`This changes what ${db} counts on`) : reply;
@@ -477,9 +483,9 @@ test("J-SENSING: nothing an Expert says after its report replaces it, and a coor
     w.says = () => ({ output: `The real report about ${db}` });
     const first = (await run()).find((x) => !x.execution.tools.includes("team_delegate"))!;
     expect(first.handoff).toMatchObject({ output: `The real report about ${db}\n\nAdded later:\nSorry.`, uncertainties: open });
-    // Words that are questions for another reason are the end, as they stand.
+    // However long it is, it is read and stays.
     how = "long";
-    expect((await run()).find((x) => !x.execution.tools.includes("team_delegate"))!.handoff!.output).toBe("x".repeat(21_000));
+    expect((await run()).find((x) => !x.execution.tools.includes("team_delegate"))!.handoff).toMatchObject({ output: `${"x".repeat(21_000)} ${db}\n\nAdded later:\nSorry, shortened.`, uncertainties: open });
     how = "coordinator"; w.says = () => ({ output: "Looked." });
     const second = (await run()).find((x) => x.execution.tools.includes("team_delegate"))!;
     expect(second.handoff).toMatchObject({ output: `This changes what ${db} counts on`, uncertainties: open });

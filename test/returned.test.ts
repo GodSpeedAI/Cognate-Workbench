@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { added, ruled, withOpen } from "../src/experts/returned.ts";
+import { added, ruled, saidOf, withOpen, wordsOf } from "../src/experts/returned.ts";
 import { conflictsOf, type Handoff } from "../src/experts/types.ts";
 
 /** Returns as they may come, in any order and however poor. The same seed gives the same ones. */
@@ -21,8 +21,8 @@ test("nothing a run returned is lost, whatever it returns after it and whatever 
     for (const [n, next] of all.slice(1).entries()) {
       const before = whole; whole = withOpen(added(before, next), (seed + n) % 3 ? [`open: ${n + 1}`] : []);
       expect(whole.output.startsWith(before.output)).toBe(true); // What was written first stays first.
-      if (before.disposition === "result") expect(whole.disposition).toBe("result");
     }
+    expect(whole.disposition).toBe(all[0]!.disposition); // No answer undoes the work, and none makes refused work done.
     for (const h of all) {
       expect(whole.output.split("\n\nAdded later:\n")).toContain(h.output);
       for (const field of ["artifacts", "evidence", "uncertainties", "failures", "followUp", "unaffected", "claims"] as const) for (const said of h[field] ?? []) expect(whole[field]).toContain(said);
@@ -31,6 +31,23 @@ test("nothing a run returned is lost, whatever it returns after it and whatever 
     }
     expect(whole.uncertainties.filter((u) => u.startsWith("open: "))).toEqual(whole.open ?? []);
   }
+});
+
+test("a report is never refused over what it says about others, and nothing of that is dropped", () => {
+  const good = { with: "duty-1", subject: "s", because: "b" };
+  for (const odd of ["they share a till", 7, ["till", good], { because: "x".repeat(13_000) }, true]) {
+    for (const said of [saidOf({ conflict: odd }), saidOf({ conflicts: [good, odd] }), saidOf({ conflicts: odd }), saidOf({ proposal: odd })]) {
+      expect(JSON.stringify(said).replaceAll("\\", "")).toContain((typeof odd === "string" ? odd : JSON.stringify(Array.isArray(odd) ? odd[0] : odd)).slice(0, 1_000));
+    }
+  }
+  expect(conflictsOf(saidOf({ conflict: good, conflicts: Array.from({ length: 30 }, (_, n) => ({ ...good, subject: `s${n}` })) }))).toHaveLength(21);
+  expect(JSON.stringify(saidOf({ conflicts: Array.from({ length: 30 }, (_, n) => ({ ...good, subject: `s${n}` })) }))).toContain("s29");
+  for (const none of [undefined, null, "", "None", "n/a"]) expect(saidOf({ conflict: none, conflicts: none, proposal: none })).toEqual({ uncertainties: [] });
+});
+
+test("another team is found in whatever field it is named", () => {
+  for (const field of ["output", "uncertainties", "failures", "followUp", "claims", "conflict", "a field of tomorrow"]) expect(wordsOf({ [field]: ["mandate-x"] })).toContain("mandate-x");
+  for (const field of ["proposal", "unaffected"]) expect(wordsOf({ [field]: ["mandate-x"] })).not.toContain("mandate-x");
 });
 
 test("whoever checks and says both has not found that it holds", () => {

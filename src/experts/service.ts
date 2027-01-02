@@ -15,7 +15,7 @@ import type { ModelMessage } from "@godspeedai/cognate-capabilities";
 import { EXPERT_CAPABILITY_ANCHORS } from "../../domain/index.ts";
 import { parseExpertBudget, type ExpertModelBudget } from "./economics.ts";
 import { decodeExpertCursor, encodeExpertCursor, EXPERT_PAGE_DEFAULT, pageExpertRows, selectConversationPage } from "./pagination.ts";
-import { ASKED, QUESTION, added, ruled, withOpen, type Unsaid } from "./returned.ts";
+import { ASKED, QUESTION, added, ruled, saidOf, withOpen, wordsOf, type Unsaid } from "./returned.ts";
 import { EXPERT_AGENT, EXPERT_TOOLS, conflictsOf, isUnfinished, type Assignment, type Conversation, type Dispatch, type Expert, type ExpertExecution, type ExpertMemory, type ExpertMessage, type ExpertState, type ExpertTool, type Handoff, type Team, isAgentToAgentMessage } from "./types.ts";
 import { ServiceError } from "@godspeedai/cognate-runtime-api";
 import { assertTeamInvariant, fingerprint, integer, json, mutateExperts, readExperts, readExpertsScope, readExpertRoot, restoreExperts, seedExperts, text, tools } from "./state.ts";
@@ -43,20 +43,10 @@ function team(state: ExpertState, id: unknown, runnable = false): Team {
   if (runnable && value.lifecycle !== "active") throw new Error("Activate the Team with exactly one Orchestrator before running work");
   return value;
 }
+/** A report is as long as it is. This only keeps a run from filling the store. */
+const MAX_REPORT = 400_000;
 /** A list as a model writes it: one line instead of a list, or "None" for an empty one. */
 const listed = (raw: unknown): string[] => (Array.isArray(raw) ? raw : [raw]).flatMap((x) => (typeof x === "string" && x.trim() && !/^(none|n\/a|nothing|no)\.?$/i.test(x.trim()) ? [x.trim()] : []));
-const MAX_OFFERED = 12_000;
-function meets(input: Record<string, unknown>): Pick<Handoff, "conflict" | "conflicts"> {
-  const more = Array.isArray(input.conflicts) ? input.conflicts : [];
-  if (more.length > 5) throw new Error("conflicts has more than 5 entries");
-  return { ...(input.conflict === undefined ? {} : { conflict: offered(input.conflict, "conflict") }), ...(more.length ? { conflicts: more.map((c) => offered(c, "conflicts")) } : {}) };
-}
-/** A proposal or a conflict in a typed return: kept as it was said, in bounds. What it asks for is read where the case is settled. */
-function offered(raw: unknown, field: string): Record<string, unknown> {
-  const o = json(record(raw)) as Record<string, unknown>;
-  if (JSON.stringify(o).length > MAX_OFFERED) throw new Error(`${field} is longer than ${MAX_OFFERED} characters. Say it shorter`);
-  return o;
-}
 function strings(raw: unknown, field: string, required = true): string[] {
   if (raw === undefined && !required) return [];
   if (!Array.isArray(raw) || (required && !raw.length) || raw.length > 50) throw new Error(`${field} must be a bounded list`);
@@ -609,9 +599,9 @@ export class ExpertsService {
         // Of everything this run has said, not only of its last words.
         const before=invoking.handoff?.runId===ctx.runId ? invoking.handoff:null;
         unsaid=await this.mayReturn(ctx.tenant,{root,checks:!!invoking.reviews || !!invoking.execution.checks,
-          words:[input,before ?? {}].flatMap(h=>[...listed(h.output),...listed(h.uncertainties),...listed(h.followUp),...listed(h.claims)]),
+          words:[wordsOf(input),wordsOf({...before})],
           settled:[...listed(input.unaffected),...(before?.unaffected ?? []),...others.flatMap(a=>[...(a.handoff!.unaffected ?? []),...conflictsOf(a.handoff).flatMap(c=>typeof c.with==="string" ? [c.with]:[])])],
-          conflicts:[...conflictsOf(before),...conflictsOf(meets(input))]});
+          conflicts:[...conflictsOf(before),...conflictsOf(saidOf(input))]});
       }
     }
     let independentlyObserved=false;
@@ -850,7 +840,8 @@ export class ExpertsService {
           if (a.teamId && !state.teams[a.teamId]?.members.some(m => m.expertId === a.expertId)) throw new Error("Former Team member may not submit a handoff");
           if (!["result","abstained","declined"].includes(String(input.disposition))) throw new Error("Unknown handoff disposition");
           // Evidence references must be actual records; free-text claims remain uncertainties.
-          const h: Handoff={assignmentId:a.id,expertId:a.expertId,runId:ctx.runId!,disposition:input.disposition as Handoff["disposition"],output:text(input.output,"output"),artifacts:strings(input.artifacts,"artifacts",false),evidence:strings(input.evidence,"evidence",false),uncertainties:strings(input.uncertainties,"uncertainties",false),failures:strings(input.failures,"failures",false),followUp:strings(input.followUp,"followUp",false),...(Array.isArray(input.claims) && input.claims.length ? {claims:strings(input.claims,"claims",false)}:{}),...(input.proposal===undefined ? {}:{proposal:offered(input.proposal,"proposal")}),...meets(input),...(Array.isArray(input.unaffected) && input.unaffected.length ? {unaffected:strings(input.unaffected,"unaffected",false)}:{})};
+          const {uncertainties:unread,...offers}=saidOf(input);
+          const h: Handoff={assignmentId:a.id,expertId:a.expertId,runId:ctx.runId!,disposition:input.disposition as Handoff["disposition"],output:text(input.output,"output",MAX_REPORT),artifacts:listed(input.artifacts),evidence:listed(input.evidence),uncertainties:[...listed(input.uncertainties),...unread],failures:listed(input.failures),followUp:listed(input.followUp),...(Array.isArray(input.claims) && input.claims.length ? {claims:listed(input.claims)}:{}),...offers,...(Array.isArray(input.unaffected) && input.unaffected.length ? {unaffected:listed(input.unaffected)}:{})};
           const before=a.handoff?.runId===ctx.runId ? a.handoff:null,verdict=input.verdict==="holds" || input.verdict==="fails" ? input.verdict:undefined;
           if(a.stepId && a.reviews && h.disposition==="result"){
             if(!verdict && !(before && a.verdict))throw new Error('You were asked to check work. Add verdict "holds" or "fails"');

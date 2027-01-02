@@ -562,16 +562,16 @@ export class Conflicts {
       try { await this.understood(tenant, raw, by); readable.push(raw); }
       catch (error) { if (!(error instanceof Error) || error.message === "stopped") throw error; unread.push({ raw, why: error.message }); }
     }
-    // It was put right when the same is said again in a way that can be read, or when the two do not meet after all.
+    // Only the same said again in a way that can be read puts it right. What others said, or it said elsewhere, does not.
     const same = (x: unknown, y: unknown) => typeof x === "string" && typeof y === "string" && !!x.trim() && low(x.trim()) === low(y.trim());
     for (const { raw, why } of unread) {
-      if (readable.some((x) => same(x.with, raw.with) || (raw.with === undefined && same(x.subject, raw.subject))) || said.settled.some((x) => same(x, raw.with))) continue;
+      if (readable.some((x) => same(x.with, raw.with) || (raw.with === undefined && same(x.subject, raw.subject)))) continue;
       tell.push(`What you say in conflict cannot be taken up: ${why}`);
       notes.push(`It said that its work meets another team's, and that could not be taken up: ${why}. It said: ${JSON.stringify(raw).slice(0, 2_000)}`);
     }
     const done = (): Unsaid | undefined => (tell.length ? { tell: tell.join(". "), notes } : undefined);
     if (by.checks) return done(); // Whoever checks repeats what it was given to check.
-    const known = new Set([...said.settled, ...readable.flatMap((x) => (typeof x.with === "string" ? [x.with] : [])), ...(by.c.origin?.kind === "mandate" ? by.c.origin.chain : [])].map(low)), named: string[] = [];
+    const known = new Set([...said.settled, ...said.conflicts.flatMap((x) => (typeof x.with === "string" ? [x.with] : [])), ...(by.c.origin?.kind === "mandate" ? by.c.origin.chain : [])].map(low)), named: string[] = [];
     for (const id of new Set(said.words.join("\n").match(/mandate-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/g) ?? [])) {
       const m = known.has(id) || named.length === 5 ? undefined : await this.duty(tenant, id);
       if (m?.status === "active" && m.institutionId !== by.record.institutionId && !known.has(low(m.institutionId))) named.push(`${id} (${m.terms.title}, of ${(await this.there(tenant, m.institutionId)).title})`);

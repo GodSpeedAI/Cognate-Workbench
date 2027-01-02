@@ -976,7 +976,7 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
         // Words alone are a return as well, and are taken the same way. After a report only an open question is answered by them.
         const words = response.message.content?.trim();
         if (expertExecution && (!handedOver || question) && ofAnOrganization(expertExecution) && !expertExecution.checks && words) {
-          const out = await ctx.invoke("team.handoff", { disposition: "result", output: handedOver ? words.slice(0, 20_000) : words, evidence: [`run:${ctx.runId}`], assignmentId: expertExecution.assignmentId, requestId: `expert:${step}:said` } as unknown as Json)
+          const out = await ctx.invoke("team.handoff", { disposition: "result", output: words, evidence: [`run:${ctx.runId}`], assignmentId: expertExecution.assignmentId, requestId: `expert:${step}:said` } as unknown as Json)
             // Words that cannot be taken as a report are the end of the run as they stand.
             .catch(() => undefined) as { question?: string } | undefined;
           handedOver ||= out !== undefined;
