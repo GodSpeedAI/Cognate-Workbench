@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { added, ruled, saidOf, withOpen, wordsOf } from "../src/experts/returned.ts";
+import { added, found, saidOf, withOpen, wordsOf } from "../src/experts/returned.ts";
 import { conflictsOf, type Handoff } from "../src/experts/types.ts";
 
 /** Returns as they may come, in any order and however poor. The same seed gives the same ones. */
@@ -50,8 +50,12 @@ test("another team is found in whatever field it is named", () => {
   for (const field of ["proposal", "unaffected"]) expect(wordsOf({ [field]: ["mandate-x"] })).not.toContain("mandate-x");
 });
 
-test("whoever checks and says both has not found that it holds", () => {
-  expect([ruled(undefined, "holds"), ruled("holds", "holds"), ruled("holds", "fails"), ruled("fails", "holds")]).toEqual(["holds", "holds", "fails", "fails"]);
+test("whoever checks and says both has not found that it holds, however the later return calls itself", () => {
+  for (const how of ["result", "abstained", "declined"] as const) {
+    for (const [before, now, is] of [["holds", "fails", "fails"], ["fails", "holds", "fails"], ["holds", "holds", "holds"], ["holds", undefined, "holds"], ["fails", undefined, "fails"]] as const) expect(found(false, how, before, now)).toBe(is);
+  }
+  expect([found(true, "result", "fails", "holds"), found(true, "abstained", undefined, "holds")]).toEqual(["holds", undefined]); // Another attempt starts afresh.
+  expect(() => found(true, "result", undefined, "perhaps")).toThrow("You were asked to check work");
 });
 
 test("no other code puts one report in the place of another", async () => {

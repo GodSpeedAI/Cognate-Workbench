@@ -106,6 +106,23 @@ test("J-INSTITUTION: a failed check stops the case and it can be tried again; a 
   });
 }, 90_000);
 
+test("J-INSTITUTION: a checker that first says it holds and then takes it back stops the case, also when it calls that abstaining", async () => {
+  const w = world({ now: "holds" }); let told = 0;
+  await withExpertApp(async (route, request) => {
+    // Its first answer is on record; the next one takes it back.
+    if (!JSON.stringify(request).includes("You check that work") || !request.messages.some((m) => m.role === "tool")) return w.responder(route, request);
+    told++;
+    return request.messages.filter((m) => m.role === "tool").length > 1 ? say("That is all.") : call("expert_return", { disposition: "abstained", output: "It does not hold after all.", verdict: "fails" });
+  }, async (app) => {
+    w.attach(app);
+    const institutionId = await found(app), { caseId } = await go(app, "institution.open_case", { institutionId, facts: { lot: "L3" }, text: "Check lot L3" });
+    const view = await moveOn(app, institutionId, caseId);
+    expect(told).toBeGreaterThan(0);
+    expect(view.status).toBe("stopped");
+    expect(view.reason).toContain("check did not pass: Looked.");
+  });
+}, 90_000);
+
 test("J-INSTITUTION: rebind keeps the institution; a running case keeps its revision; agents and other tenants are refused", async () => {
   const w = world({ now: "holds" });
   await withExpertApp(w.responder, async (app) => {

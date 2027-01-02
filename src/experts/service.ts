@@ -15,7 +15,7 @@ import type { ModelMessage } from "@godspeedai/cognate-capabilities";
 import { EXPERT_CAPABILITY_ANCHORS } from "../../domain/index.ts";
 import { parseExpertBudget, type ExpertModelBudget } from "./economics.ts";
 import { decodeExpertCursor, encodeExpertCursor, EXPERT_PAGE_DEFAULT, pageExpertRows, selectConversationPage } from "./pagination.ts";
-import { ASKED, QUESTION, added, ruled, saidOf, withOpen, wordsOf, type Unsaid } from "./returned.ts";
+import { ASKED, QUESTION, added, found, saidOf, withOpen, wordsOf, type Unsaid } from "./returned.ts";
 import { EXPERT_AGENT, EXPERT_TOOLS, conflictsOf, isUnfinished, type Assignment, type Conversation, type Dispatch, type Expert, type ExpertExecution, type ExpertMemory, type ExpertMessage, type ExpertState, type ExpertTool, type Handoff, type Team, isAgentToAgentMessage } from "./types.ts";
 import { ServiceError } from "@godspeedai/cognate-runtime-api";
 import { assertTeamInvariant, fingerprint, integer, json, mutateExperts, readExperts, readExpertsScope, readExpertRoot, restoreExperts, seedExperts, text, tools } from "./state.ts";
@@ -842,11 +842,8 @@ export class ExpertsService {
           // Evidence references must be actual records; free-text claims remain uncertainties.
           const {uncertainties:unread,...offers}=saidOf(input);
           const h: Handoff={assignmentId:a.id,expertId:a.expertId,runId:ctx.runId!,disposition:input.disposition as Handoff["disposition"],output:text(input.output,"output",MAX_REPORT),artifacts:listed(input.artifacts),evidence:listed(input.evidence),uncertainties:[...listed(input.uncertainties),...unread],failures:listed(input.failures),followUp:listed(input.followUp),...(Array.isArray(input.claims) && input.claims.length ? {claims:listed(input.claims)}:{}),...offers,...(Array.isArray(input.unaffected) && input.unaffected.length ? {unaffected:listed(input.unaffected)}:{})};
-          const before=a.handoff?.runId===ctx.runId ? a.handoff:null,verdict=input.verdict==="holds" || input.verdict==="fails" ? input.verdict:undefined;
-          if(a.stepId && a.reviews && h.disposition==="result"){
-            if(!verdict && !(before && a.verdict))throw new Error('You were asked to check work. Add verdict "holds" or "fails"');
-            if(verdict)a.verdict=ruled(before ? a.verdict:undefined,verdict);
-          }
+          const before=a.handoff?.runId===ctx.runId ? a.handoff:null;
+          if(a.stepId && a.reviews)a.verdict=found(!before,h.disposition,a.verdict ?? undefined,input.verdict);
           a.handoff=withOpen(before ? added(before,h):h,unsaid?.notes ?? []);
           // The report is taken. What it left open is asked beside it, twice at most.
           if(!unsaid || (a.sentBack ?? 0)>=ASKED)return {ok:true};
