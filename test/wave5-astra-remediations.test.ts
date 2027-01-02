@@ -173,7 +173,7 @@ describe("Wave 5A remediations", () => {
 
   test("FED-4: non-empty upstream originClaims omits ungranted local resources from delegated scope while preserving local reservation", async () => {
     await host(async ({ plant, supplier, invite }) => {
-      await go(plant, "resource.set", { resource: "gpu", amount: 2, why: "Two GPUs" });
+      await go(plant, "resource.set", { resource: "gpu", amount: 4, why: "Four GPUs, so that only the DB runs out" });
       await go(plant, "resource.set", { resource: "db", amount: 1, why: "One DB" });
       const inv = await invite({
         limits: { open: 4, perDay: 10 },
@@ -191,14 +191,15 @@ describe("Wave 5A remediations", () => {
       expect(askGpu2.ok).toBe(false);
       expect(String(askGpu2.refused)).toMatch(/gpu/i);
 
-      // Allowed request with originClaims: [gpu:1] succeeds, reserves local db:1 AND gpu:1, but delegates ONLY gpu:1 in origin.claims!
+      // Allowed request with originClaims: [gpu:1] succeeds, reserves local db:1 AND gpu:2, but delegates ONLY gpu:1 in origin.claims!
       const ok = await peer.ask("fed4-ok", { originClaims: [{ resource: "gpu", amount: 1 }] });
       expect(ok.ok).toBe(true);
       const cases = (await go(plant, "institution.read", { institutionId: supplier })).cases as Any[];
       expect(cases).toHaveLength(1);
       const stored = (await loop(plant).institutions.read<Any>("local", `institutions:case:${cases[0]!.caseId}`)).record;
       expect(stored?.origin?.claims).toEqual([{ resource: "gpu", amount: 1 }]);
-      expect(stored?.claims).toEqual([{ resource: "gpu", amount: 1 }, { resource: "db", amount: 1 }]);
+      // What it takes up here is what this cell's own permission says, and not the smaller amount the asking cell wrote.
+      expect(stored?.claims).toEqual([{ resource: "gpu", amount: 2 }, { resource: "db", amount: 1 }]);
 
       // Because local db:1 reservation (capacity 1) was preserved, a second concurrent ask MUST fail on db.
       const second = await peer.ask("fed4-second", { originClaims: [{ resource: "gpu", amount: 1 }] });
