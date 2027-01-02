@@ -82,3 +82,12 @@ export function raisedIn(all: Readonly<Record<string, Assignment>>, root: string
   }
   return new Map([...by].flatMap(([at, [conflict, ...conflicts]]) => (conflict ? [[at, { conflict, ...(conflicts.length ? { conflicts } : {}) }] as const] : [])));
 }
+
+/**
+ * Whether what could not be read was said again in a way that can be: about the same team and the same subject, as far as it named
+ * them. Another finding about that team is another finding. When in doubt it was not, and stays open for whoever reads the report.
+ */
+export function putRight(unread: Record<string, unknown>, readable: readonly Record<string, unknown>[]): boolean {
+  const low = (x: unknown) => (typeof x === "string" ? x.trim().toLowerCase() : ""), named = (["with", "subject"] as const).filter((k) => unread[k] !== undefined);
+  return named.length > 0 && readable.some((x) => named.every((k) => low(unread[k]) !== "" && low(x[k]) === low(unread[k])));
+}

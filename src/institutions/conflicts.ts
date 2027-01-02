@@ -3,6 +3,7 @@
 // so a new one meets the few that matter and never all of them. What is found is a fact about two records. It starts nothing:
 // an approved priority or rule settles it, or one person is asked, once.
 // What an agent says about it is only kept for that person.
+import { putRight } from "../experts/returned.ts";
 import { canonicalJson } from "../canonicalJson.ts";
 import type { Unsaid } from "../experts/returned.ts";
 import { text } from "../experts/state.ts";
@@ -563,9 +564,8 @@ export class Conflicts {
       catch (error) { if (!(error instanceof Error) || error.message === "stopped") throw error; unread.push({ raw, why: error.message }); }
     }
     // Only the same said again in a way that can be read puts it right. What others said, or it said elsewhere, does not.
-    const same = (x: unknown, y: unknown) => typeof x === "string" && typeof y === "string" && !!x.trim() && low(x.trim()) === low(y.trim());
     for (const { raw, why } of unread) {
-      if (readable.some((x) => same(x.with, raw.with) || (raw.with === undefined && same(x.subject, raw.subject)))) continue;
+      if (putRight(raw, readable)) continue;
       tell.push(`What you say in conflict cannot be taken up: ${why}`);
       notes.push(`It said that its work meets another team's, and that could not be taken up: ${why}. It said: ${JSON.stringify(raw).slice(0, 2_000)}`);
     }

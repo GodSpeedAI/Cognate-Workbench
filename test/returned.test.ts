@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { added, found, raisedIn, saidOf, withOpen, wordsOf, workersOf } from "../src/experts/returned.ts";
+import { added, found, putRight, raisedIn, saidOf, withOpen, wordsOf, workersOf } from "../src/experts/returned.ts";
 import { conflictsOf, type Assignment, type Handoff } from "../src/experts/types.ts";
 
 /** Returns as they may come, in any order and however poor. The same seed gives the same ones. */
@@ -88,4 +88,13 @@ test("whoever is asked what others raised, and whoever takes it up, read the sam
     }
     expect(taken).not.toContain(JSON.stringify({ with: "elsewhere" }));
   }
+});
+
+test("only the same finding said again puts one right that could not be read", () => {
+  const till = { with: "b", subject: "a shared till" };
+  for (const [unread, readable, right] of [
+    [till, { with: "B ", subject: "A shared till" }, true], [till, { with: "b", subject: "calls" }, false], [till, { with: "c", subject: "a shared till" }, false],
+    [{ with: "b" }, till, true], [{ subject: "a shared till" }, till, true], [{ said: "We share a till" }, till, false], [{ with: "", subject: "" }, { with: "", subject: "" }, false], [{ with: 7, subject: "a shared till" }, till, false],
+  ] as const) expect(putRight(unread, [readable])).toBe(right);
+  expect(putRight(till, [])).toBe(false);
 });
