@@ -1329,7 +1329,7 @@ export class StandingWork {
       if (item) items.push(item);
     }
     for (const [id, kind] of Object.entries(work.matters ?? {})) {
-      if (kind === "conflict") { const read = await this.conflicts.read(tenant, id), c = read && (await this.conflicts.again(tenant, read)), item = c && this.conflicts.item(c); if (item) items.push(item); }
+      if (kind === "conflict") { const c = await this.conflicts.read(tenant, id), item = c && this.conflicts.item(c); if (item) items.push(item); }
       else { const c = await this.changes.read(tenant, id), item = c && (await this.changes.item(tenant, c)); if (item) items.push(item); }
     }
     return items;
@@ -1554,9 +1554,9 @@ export function factsOf(c: InstitutionCase): Facts {
   const steps = Object.entries(c.steps), failed = steps.find(([, s]) => s.status === "failed" || s.verdict === "fails")?.[0];
   return { ...c.facts, case_status: c.closed ? "closed" : c.status, case_tokens: tokensOf(c), case_late: steps.some(([, s]) => s.late !== undefined), case_failed: failed ?? "none" };
 }
-/** Three or more that stopped for one reason under one duty, or lack one number, are one matter. Nothing else is put together: each needs its own yes. */
+/** Three or more that stopped for one reason under one duty, or lack one number that the same person gives, are one matter. Nothing else is put together: each needs its own yes. */
 function together(items: readonly AttentionItem[]): AttentionItem[] {
-  const groups = new Map<string, AttentionItem[]>(), key = (i: AttentionItem) => (i.kind === "stopped" ? `stopped\n${i.mandateId ?? i.institutionId}\n${i.because}` : i.kind === "resource" && i.choices[0]?.id === "raise" && i.recommend === null && i.asks.startsWith("How much") ? i.asks : i.id);
+  const groups = new Map<string, AttentionItem[]>(), key = (i: AttentionItem) => (i.kind === "stopped" ? `stopped\n${i.mandateId ?? i.institutionId}\n${i.because}` : i.kind === "resource" && i.choices[0]?.id === "raise" && i.recommend === null && i.asks.startsWith("How much") ? `${i.asks}\n${[i.decider?.holder, i.decider?.actorId].map((x) => x?.trim().toLowerCase() ?? "").join("\n")}` : i.id);
   for (const i of items) (groups.get(key(i)) ?? groups.set(key(i), []).get(key(i))!).push(i);
   return [...groups.values()].flatMap((all) => {
     if (all.length < 3) return all;

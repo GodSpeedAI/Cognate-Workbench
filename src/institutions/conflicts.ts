@@ -450,7 +450,7 @@ export class Conflicts {
   }
   /** Does what a conflict on record says is to be done. It may be done twice. */
   async finish(tenant: string, id: string): Promise<void> {
-    const c = await this.read(tenant, id);
+    const c = await this.kept(tenant, id);
     if (c?.status === "open") { if (c.holds) await this.hold(tenant, c.holds[0], c.holds[1], c, "open"); return; }
     if (c?.status === "settled" || c?.status === "acknowledged") await this.order(tenant, c, c.answer!.choice);
     await this.standing.index(tenant, (w) => { delete w.matters?.[id]; });
@@ -503,7 +503,7 @@ export class Conflicts {
   /** What was found between this duty and others and is no longer so, because the words of one of them changed or it ended. Nobody is asked about it, and nobody waits for it, any more. */
   async outdated(tenant: string, m: Mandate, still: ReadonlySet<string>): Promise<void> {
     for (const [id, kind] of Object.entries((await this.standing.work(tenant)).matters ?? {})) {
-      const c = kind === "conflict" && !still.has(id) ? await this.read(tenant, id) : undefined;
+      const c = kind === "conflict" && !still.has(id) ? await this.kept(tenant, id) : undefined;
       // What the world itself did is over when the world says so (`saw`), and what an Expert thinks when a person has answered.
       if (c?.between.some((p) => p.id === m.mandateId) && (!activeDuty(m) || c.standing === "observed" && (c.between.length > 1 || c.class === "missing-owner" || c.class === "broken-assumption" || (c.class === "unintended-change" && !staysPut(m.terms, c.subject))))) await this.over(tenant, id);
     }
@@ -512,7 +512,7 @@ export class Conflicts {
       for (const [one, two] of [[mine, other], [theirs, m.mandateId]] as const) {
         const held = one?.against?.[two];
         for (const x of held ? [held, ...(held.more ?? [])] : []) if (!still.has(x.conflict)) {
-          const c = await this.read(tenant, x.conflict);
+          const c = await this.kept(tenant, x.conflict);
           // What the world itself did about one duty is found by no look at terms. Only the world, or the duty's new words, ends it (above).
           if (c?.standing !== "observed" || (c.class === "unintended-change" && c.between.length === 1)) continue;
           // Gone, so that the same words met again are a question again.
@@ -577,13 +577,16 @@ export class Conflicts {
     const duties = f.between.every((p) => p.kind === "duty");
     const shown = (c: Conflict) => duties || (c.talk.length < (c.talkLimit ?? MAX_TALK) && casesOf(c).some((e) => f.evidence.includes(e)));
     for (const [id, kind] of Object.entries((await this.standing.work(tenant)).matters ?? {})) {
-      const c = kind === "conflict" ? await this.read(tenant, id) : undefined;
+      const c = kind === "conflict" ? await this.kept(tenant, id) : undefined;
       if (c?.standing === "inferred" && c.status === "open" && c.class === f.class && both(c.between) === both(f.between) && shown(c)) return id;
     }
     return undefined;
   }
 
-  async read(tenant: string, id: string): Promise<Conflict | undefined> { return (await this.institutions.read<Conflict>(tenant, conflictThread(id))).record; }
+  /** What is written down, for work on the record itself. Who may settle it is not to be taken from here, nor shown from here. */
+  private async kept(tenant: string, id: string): Promise<Conflict | undefined> { return (await this.institutions.read<Conflict>(tenant, conflictThread(id))).record; }
+  /** A conflict as it is now, with whoever may settle it now. Everything outside this file reads conflicts here. */
+  async read(tenant: string, id: string): Promise<Conflict | undefined> { const c = await this.kept(tenant, id); return c && this.again(tenant, c); }
   item(c: Conflict, nowMs: number = this.standing.now()): AttentionItem | null {
     if (c.status !== "open") return null;
     // CONF-6: defer human escalation for bounded pair negotiation until the negotiation reaches its limit, yields, or times out.
@@ -601,9 +604,9 @@ export class Conflicts {
     };
   }
   /** The same conflict with whoever may settle it now. Who could when it was written down may have left either side since. */
-  async again(tenant: string, c: Conflict): Promise<Conflict> {
+  private async again(tenant: string, c: Conflict): Promise<Conflict> {
     if (c.status !== "open") return c;
-    const now = await this.shown(tenant, { class: c.class, between: c.between, subject: c.subject, because: c.because, evidence: c.evidence }, c.standing, c.certainty);
+    const now = await this.shown(tenant, { class: c.class, between: c.between, subject: c.subject, because: c.because, evidence: c.evidence, ...(c.holds ? { newer: c.holds[0] } : {}) }, c.standing, c.certainty);
     return { ...c, decidedBy: now.decidedBy };
   }
   async answer(tenant: string, id: string, choice: string, by: string): Promise<unknown> {

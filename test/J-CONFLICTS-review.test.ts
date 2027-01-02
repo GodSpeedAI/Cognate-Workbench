@@ -203,8 +203,11 @@ test("J-CONFLICTS review: a clash with a whole team or with a role is put to the
     const rebind = async (institutionId: string, who: string, account: string) => go(app, "institution.rebind", { institutionId, expectedRevision: (await go(app, "institution.read", { institutionId })).institution.revision, role: "Manager", binding: holds("Manager", "person", who, "", account) });
     const written = await against("team", same, "written down while she could"), shownNow = async () => (await matters(app)).find((i) => i.id === `conflict:${written}`)!;
     expect((await shownNow()).choices.length).toBeGreaterThan(0);
+    const looked = async () => (await go(app, "organization.overview", {})).conflicts.find((x: Any) => x.id === written).decidedBy.holder;
+    expect(await looked()).toBe("Mara");
     await rebind(same, "Bo", "bo");
     expect((await shownNow()).choices).toEqual([]);
+    expect(await looked()).toBe("");
     await expect(conflicts.answer("local", written, "accept", "operator")).rejects.toThrow(/No authorized decider/);
     await rebind(same, "Mara", "operator"); await rebind(mine, "Bo", "bo");
     for (const who of ["operator", "bo"]) await expect(conflicts.answer("local", written, "accept", who)).rejects.toThrow(/No authorized decider/);
@@ -214,5 +217,20 @@ test("J-CONFLICTS review: a clash with a whole team or with a role is put to the
     await rebind(same, "Mara", "");
     expect((await shownNow()).choices).toEqual([]);
     expect((await shownNow()).ifNothing).toContain("Only Mara");
+  });
+}, T);
+
+test("J-CONFLICTS review: what lacks one number is one matter only where one person gives it", async () => {
+  await withExpertApp(quiet, async (app) => {
+    const l = loop(app), { standing } = l.institutions, by = { tenant: "local", actor: { id: "operator", kind: "user" } } as never;
+    for (const [n, who] of ["Bo", "Mara", "Mara", "Mara"].entries()) {
+      const id = await give(app, await team(app, `T${n}`, who), duty(`T${n}`)), raw = await l.institutions.read<Any>("local", `institutions:mandate:${id}`);
+      await l.institutions.write("local", `institutions:mandate:${id}`, { ...raw.record!, wait: { kind: "unset", resource: "dock", amount: 1, others: [], at: new Date().toISOString() } }, raw.version);
+      await standing.index("local", (w) => { w.asks[id] = true; });
+    }
+    const asked = (await standing.attention("local", "operator")).items.filter((i) => i.kind === "resource");
+    expect(asked.map((i) => [i.who?.holder, i.count ?? 1, i.choices.length > 0]).sort()).toEqual([["Bo", 1, false], ["Mara", 3, true]]);
+    const mine = asked.find((i) => i.count === 3)!;
+    await expect(standing.answer({ item: mine.id, choice: "raise", expectedDigest: mine.digest }, by)).resolves.toEqual({ settled: 3 });
   });
 }, T);
