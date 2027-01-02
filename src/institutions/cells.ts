@@ -50,7 +50,6 @@ const SOON_MS = 1_500;
 export const FRESH_YES_MS = 5 * 60_000;
 /** What starts a step has to have been decided just before. Longer than one question is waited for, and no longer than it has to be. SEA-Forge is on this machine, so both read one clock. */
 const START_YES_MS = 10_000;
-const NOT_NOW = "is not taking it now";
 /** What another cell offered is used for this long after it was heard. */
 const OFFER_MS = 5 * 60_000;
 /** A cell that has not asked for this long has lost what was held for it. */
@@ -128,7 +127,7 @@ interface Key { readonly cellId: string; readonly publicKey: string; readonly si
 export class Cells {
   #key: Promise<Key> | undefined;
   /** What the other cells said last. Lost at a restart, and then simply asked for again. */
-  readonly #said = new Map<string, { said: Said; next: number; wait: number; asking: boolean; shape: string; at: number }>();
+  readonly #said = new Map<string, { said: Said; next: number; wait: number; asking: boolean; shape: string; at: number ; /** Why it waits, as this machine saw it. What decides goes by this, never by the words of the other one. */ why?: "unreached" | "took-nothing" | undefined}>();
   /** What SEA-Forge has answered and nobody has read yet. It is read once: a second look gets a second answer. */
   readonly #asked = new Map<string, { readonly q: Question; said?: Ruling | { readonly spent: true }; busy: boolean; next: number; wait: number; note: string; at: number }>();
   readonly #offers = new Map<string, { offer: Offer | null; at: number; tried: number }>();
@@ -476,10 +475,10 @@ export class Cells {
     // Each time it goes out the other cell may begin with it, whatever it said before: every one rests on a yes of that moment. What a
     // person allowed counts for as long as any yes does. Nobody is asked the same each minute only because the other cell is full.
     const byPerson = slot.held?.operationId.endsWith("-approved") === true;
-    const retryTransmission = slot.held !== undefined && (!inFlight || (!inFlight.asking && this.now() >= inFlight.next && "waiting" in inFlight.said && (!byPerson || inFlight.said.waiting.includes("cannot be reached"))));
+    const retryTransmission = slot.held !== undefined && (!inFlight || (!inFlight.asking && this.now() >= inFlight.next && "waiting" in inFlight.said && (!byPerson || inFlight.why === "unreached")));
     const said_ = await this.use(slot, question("cell.work.send", `cell:${host.cellId}`, me.cellId, [host.cellId, ask.requestId, request], since, { request, case: about.caseId ?? "", step, ...(host.permission ? { permission: host.permission } : {}), expires: host.expiresAt, expects: criterion.expected_digest, criterion_id: criterion.criterion_id, criterion_revision: criterion.revision, criterion_digest: criterionDigest(criterion), ...(asker ? { for_cell: asker } : {}), ...(ask.originPermission ? { origin_permission: ask.originPermission } : {}) }), { ...about, asks: `May this be given to ${host.name}, on another machine?` }, { fresh: retryTransmission || !inFlight });
     // It said that it took nothing, so what was held until now was never used.
-    const unused = inFlight !== undefined && "waiting" in inFlight.said && inFlight.said.waiting.includes(NOT_NOW);
+    const unused = inFlight !== undefined && !inFlight.asking && inFlight.why === "took-nothing";
     return "allowed" in said_ ? { allowed: slot.held = { ...said_.allowed, expected, criterion }, ...(unused ? { unused } : {}) } : said_;
   }
   /** Never waits for the network: it says what is known, and asks again in the background when it is time to. */
@@ -499,7 +498,7 @@ export class Cells {
         // The longer nothing changes, the less often it is asked.
         at.wait = shape === at.shape ? Math.min(at.wait * 2, 60_000) : 1_000;
         // Unless it was told meanwhile that the work was given up: that is the last word.
-        if (this.#said.get(key) === at) { at.said = said; at.shape = shape; }
+        if (this.#said.get(key) === at) { at.said = said; at.shape = shape; at.why = !got ? "unreached" : got.answer.ok !== true && got.answer.later === true ? "took-nothing" : undefined; }
         at.next = this.now() + at.wait; at.asking = false;
       });
     }
@@ -938,7 +937,7 @@ export function wrongReferences(a: Input, wanted: Wanted): string | undefined {
 
 /** Reads a verified answer. Its words are the other cell's: they are kept as such and decide nothing here but this step. */
 function readAnswer(a: Input, receipt: Signed, name: string, wanted: Wanted): Said {
-  if (a.ok !== true) { const why = String(a.refused ?? "no reason given").slice(0, 300); return a.later === true ? { waiting: `${name} ${NOT_NOW}: ${why}` } : { refused: why, receipt }; }
+  if (a.ok !== true) { const why = String(a.refused ?? "no reason given").slice(0, 300); return a.later === true ? { waiting: `${name} is not taking it now: ${why}` } : { refused: why, receipt }; }
   const status = a.status, workers = a.workers;
   if (a.childId !== wanted.caseId || !["running", "waiting", "stopped", "done", "closed"].includes(String(status))) return { waiting: `${name} gave an answer that cannot be read` };
   if (Array.isArray(workers) && workers.length > MAX_WORKERS) return { refused: `more than ${MAX_WORKERS} took part, so nobody here can tell whether the work was checked by someone else`, receipt };

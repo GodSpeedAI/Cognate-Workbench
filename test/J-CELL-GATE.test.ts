@@ -301,3 +301,15 @@ for (const by of ["rule", "person"] as const) test(`J-CELL-GATE: while the other
     await until(async () => (await items(plant)).some((i) => i.id !== asked.id), turn);
   });
 }, 90_000);
+
+test("J-CELL-GATE: what the other machine says in its refusal decides nothing here: its SEA-Forge is down, and the person is still asked once", async () => {
+  await two(async ({ shop, plant, mine, turn, books }) => {
+    books.plant.up = false; books.shop.policy = (q) => (q.operation === "cell.work.send" ? "ask" : "allow");
+    await fill(shop, mine); await until(async () => (await items(shop)).length === 1, turn); await answer(shop, (await items(shop))[0]!, "allow");
+    const note = async () => String((await stepOf(shop, mine)).note);
+    await until(async () => /not taking it now.*cannot be reached/.test(await note()), turn);
+    const from = Date.now(); await until(async () => Date.now() - from > 9_000, turn);
+    expect(await items(shop)).toEqual([]); expect(books.shop.allowed("cell.work.send")).toHaveLength(1);
+    books.plant.up = true; await until(async () => (await items(plant)).length === 1, turn);
+  });
+}, 90_000);
