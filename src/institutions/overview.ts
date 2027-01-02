@@ -28,21 +28,20 @@ const short = (x: string): string => (x.length > SHOWN ? `${x.slice(0, SHOWN)}â€
 /**
  * What a team is on right now: what set it off, and what its own Experts have found so far. Without it a team can only guess from
  * titles that another one is on the same thing. Only work under a standing responsibility is shown: what a person opened stays
- * with them, and so does work for another machine and what another machine answered.
+ * with them, and so does work for another machine. Only a step with an Assignment was done by this team's own Experts: a role that
+ * an Expert holds now may have been answered by a person or by another machine before.
  */
-export function atWork(i: Pick<Institution, "institutionId" | "title" | "manifest" | "revisions">, cases: readonly InstitutionCase[]) {
-  // Who held a role when the case started. Whoever holds it now may be somebody else.
-  const byExpert = (c: InstitutionCase, role: string) => i.revisions.find((r) => r.revision === c.revision)?.bindings.find((b) => b.role === role)?.substrate === "expert";
+export function atWork(i: Pick<Institution, "institutionId" | "title" | "manifest">, cases: readonly InstitutionCase[]) {
   return cases.filter((c) => c.institutionId === i.institutionId && c.origin?.kind === "mandate" && (c.status === "running" || c.status === "waiting") && !c.closed).slice(-PER_TEAM).map((c) => ({
     case: c.caseId, team: i.institutionId, title: i.title, duty: c.origin!.id, since: c.openedAt, for: short(c.text.split("\n")[0]!), facts: Object.fromEntries(Object.entries(c.facts).slice(0, 8).map(([k, v]) => [k, typeof v === "string" ? short(v) : v])),
-    found: i.manifest.interactions.flatMap((x) => { const step = c.steps[x.id]; return byExpert(c, x.performed_by) && step?.status === "done" && step.output?.trim() ? [{ step: x.id, says: short(step.output.trim()) }] : []; }),
+    found: i.manifest.interactions.flatMap((x) => { const step = c.steps[x.id]; return step?.assignmentId && step.status === "done" && step.output?.trim() ? [{ step: x.id, says: short(step.output.trim()) }] : []; }),
   }));
 }
 
 export async function overview(standing: StandingWork, tenant: string, input: Record<string, unknown>, own?: string) {
   const s = standing.institutions, about = typeof input.about === "string" ? [...new Set(input.about.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])] : [], after = typeof input.after === "string" ? input.after : "";
   const work = await standing.work(tenant), openEntries = Object.entries(work.open).map(([caseId, o]) => ({ caseId, ...o }));
-  const onNow = async (i: Institution) => atWork(i, (await Promise.all(openEntries.filter((o) => o.institutionId === i.institutionId && o.status !== "stopped").slice(-CASES).map(async (o) => (await s.read<InstitutionCase>(tenant, caseThread(o.caseId))).record))).flatMap((c) => c ?? []));
+  const onNow = async (i: Institution) => atWork(i, (await Promise.all(openEntries.filter((o) => o.institutionId === i.institutionId && o.mandateId && o.status !== "stopped").slice(-CASES).map(async (o) => (await s.read<InstitutionCase>(tenant, caseThread(o.caseId))).record))).flatMap((c) => c ?? []));
   const ids = await s.registryIds(tenant), from = after ? ids.indexOf(after) + 1 : 0, teams: Institution[] = [];
   let more: string | null = null;
   const dutiesOf = async (id: string): Promise<Mandate[]> => { const found: Mandate[] = []; for (const m of await standing.listed(tenant, `of\n${id}`)) found.push((await standing.mandate(tenant, m)).record); return found; };

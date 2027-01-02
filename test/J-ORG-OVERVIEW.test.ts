@@ -4,7 +4,7 @@ import { expect, test } from "bun:test";
 import { withExpertApp, type FakeResponder } from "./expert-helpers.ts";
 import { atWork } from "../src/institutions/overview.ts";
 import { holds } from "./institution-fixtures.ts";
-import { crew, give, go, hear, loop, machine, machineHeld, start, type Any } from "./standing-helpers.ts";
+import { crew, decide, give, go, hear, loop, machine, machineHeld, start, type Any } from "./standing-helpers.ts";
 
 const T = 120_000;
 const REFUSED = "Your team may not look at the organization. A person has to allow it";
@@ -68,10 +68,24 @@ test("TWIN-5: an Expert sees what another team is on now and has found so far, a
 }, T);
 
 test("TWIN-5: work for another machine, what another machine answered, and work that is over are not shown as current", () => {
-  const bindings = (substrate: string) => [{ role: "Clerk", substrate, participant: "Ann" }], step = { status: "done", output: "Found it" };
-  const i = { institutionId: "i", title: "Porter", manifest: { interactions: [{ id: "look", performed_by: "Clerk" }] }, revisions: [{ revision: 1, bindings: bindings("cell") }, { revision: 2, bindings: bindings("expert") }] } as never;
+  const step = { status: "done", output: "Found it", assignmentId: "a" }, i = { institutionId: "i", title: "Porter", manifest: { interactions: [{ id: "look", performed_by: "Clerk" }] } } as never;
   const c = (id: string, more: Any = {}) => ({ caseId: id, institutionId: "i", revision: 2, status: "waiting", text: "Look", facts: {}, openedAt: id, origin: { kind: "mandate", id: "m" }, steps: { look: step }, ...more }) as never;
-  const shown = atWork(i, [c("cell", { origin: { kind: "cell", id: "x" } }), c("person", { origin: undefined }), c("done", { status: "done" }), c("closed", { closed: true }), c("elsewhere", { institutionId: "j" }), c("answered", { revision: 1 }), c("mine", { text: `${"y".repeat(500)}\nMore` })]);
+  const shown = atWork(i, [c("cell", { origin: { kind: "cell", id: "x" } }), c("person", { origin: undefined }), c("done", { status: "done" }), c("closed", { closed: true }), c("elsewhere", { institutionId: "j" }), c("answered", { steps: { look: { status: "done", output: "A person said this" } } }), c("mine", { text: `${"y".repeat(500)}\nMore` })]);
   expect(shown.map((x) => [x.case, x.found.length])).toEqual([["answered", 0], ["mine", 1]]);
   expect(shown[1]!.for).toHaveLength(241);
 });
+
+test("TWIN-5: what a person answered stays theirs when an Expert takes over the role in the open case", async () => {
+  const w = crew(() => ({}));
+  await withExpertApp(w.responder, async (app) => {
+    await w.attach(app);
+    const person = (role: string) => holds(role, "person", "Mara", "", "operator"), other = await start(app, "Porter", machine("porter"), [person("Clerk"), holds("Gate", "person", "Nils", "", "nils"), machineHeld[2]!]), l = loop(app);
+    await give(app, other, { title: "Watch the door", direction: "Watch the door" });
+    await hear(app, "1", { shelf: "A", stock: 1 }); await l.turn();
+    const { caseId } = (await go(app, "institution.read", { institutionId: other })).cases[0];
+    await decide(app, { institutionId: other, caseId, interaction: "look", decision: "done", note: "Mara saw this" });
+    await go(app, "institution.rebind", { institutionId: other, role: "Clerk", binding: holds("Clerk", "expert", "Ann"), expectedRevision: 1, openCases: "move" });
+    const now = (await go(app, "organization.overview", {})).at_work;
+    expect(now.map((x: Any) => [x.case, x.found])).toEqual([[caseId, []]]);
+  });
+}, T);
