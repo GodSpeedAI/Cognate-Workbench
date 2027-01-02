@@ -12,6 +12,10 @@ Commit often at meaningful milestones.
 
 Check and update `CURRENT_STATUS.md` and `.agents/CURRENT_STATUS.jsonl` frequently during development and before starting work.
 
+## Merging and publishing
+
+**Merging and publishing need evidence.** Automation merges a pull request or publishes a commit only after GodSpeedAI/SEA-Forge's `verified-commit` said yes about that exact commit. The checks that count are in `.github/release-evidence.json`. Put its `evidence` job before any new job that can publish; `release-guard` in CI refuses one without it. To merge: `python3 -I <SEA-Forge>/.github/actions/verified-commit/evidence.py merge --repo <owner>/<repo> --pr <n>`, and only on exit 0 merge the commit it names: `gh pr merge <n> --squash --match-head-commit <that commit>`. "No check failed" is not evidence. Only the owner overrides.
+
 ## Standing duties: two rules the code enforces
 
 - **Only `src/institutions/rights.ts` sets a duty to work, gives it more or renews it.** Those fields are `readonly` everywhere else, and the functions need a `Leave`, which comes from `ownerLeave` or `changeLeave`. Do not cast round it.
