@@ -411,12 +411,12 @@ describe("Standing responsibilities deterministic (service-free)", () => {
     const autoIds = (await h.cmd<{ cases: any[] }>("institution.read", { institutionId: store })).cases
       .filter((c) => c.origin?.kind === "mandate" && c.facts.dirt === "yes").map((c) => c.caseId);
     const notCheaper = await propose("ch-cost", dutyRaw(autoIds, {}, { watches: [{ kind: "event", source: "shop", type: "dirty.cost", when: null }] }));
-    expect([notCheaper.status, notCheaper.answers!.standingCheaper.value]).toEqual(["refused", false]);
+    expect([notCheaper.status, notCheaper.outcome, notCheaper.answers!.standingCheaper.value]).toEqual(["refused", "single-cases", false]);
 
     // 4. coveredBy -> refused with covering team named ("Yard")
     await activateMandate(h, yard, { title: "Yard clean", serves: { kind: "policy", name: "Keep it clean" }, watches: [{ kind: "event", source: "shop", type: "dirty.yard", when: null }] });
     const dup = await propose("ch-dup", dutyRaw(dirty, {}, { watches: [{ kind: "event", source: "shop", type: "dirty.yard", when: null }] }));
-    expect([dup.status, dup.answers!.coveredBy.value]).toEqual(["refused", "Yard"]);
+    expect([dup.status, dup.outcome, dup.answers!.coveredBy.value]).toEqual(["refused", "covered", "Yard"]);
     expect(dup.because).toContain("Yard");
 
     // 5. needsAuthority -> waiting for Manager ("Mara") when novel, recurring, cheaper, not covered

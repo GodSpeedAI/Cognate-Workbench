@@ -1523,10 +1523,10 @@ const entryOf = (c: InstitutionCase): OpenCase => ({ status: c.status, moving: f
 const entryBase = (c: InstitutionCase) => ({ institutionId: c.institutionId, by: c.openedBy, ...(c.origin?.kind === "mandate" ? { mandateId: c.origin.id } : {}), ...(c.origin?.kind === "cell" ? { cell: c.origin.id, ...(c.origin.permission ? { permission: c.origin.permission } : {}), ...(c.origin.step ? { requestId: c.origin.step } : {}) } : {}), ...(c.origin?.kind === "institution" ? { parent: c.origin.id } : {}), ...(c.claims ? { claims: c.claims } : {}) });
 const shardOf = (id: string): number => parseInt(hash(id).slice(0, 8), 16) % DUTY_SHARDS;
 const purposeOf = (i: Institution, t: Terms): string => `serves\n${i.manifest.namespace}\n${t.serves.kind}\n${t.serves.name}`;
-/** What is in use now. A case that stopped gives back what it held. */
+/** What is in use now. A case that is at its end gives back what it held, also while its settlement is still awaited. */
 export function heldOf(work: Pick<Work, "open">): Map<string, number> {
   const held = new Map<string, number>();
-  for (const c of Object.values(work.open)) if (c.status !== "stopped") for (const x of c.claims ?? []) held.set(x.resource, (held.get(x.resource) ?? 0) + x.amount);
+  for (const c of Object.values(work.open)) if (c.status !== "stopped" && c.status !== "done") for (const x of c.claims ?? []) held.set(x.resource, (held.get(x.resource) ?? 0) + x.amount);
   return held;
 }
 
