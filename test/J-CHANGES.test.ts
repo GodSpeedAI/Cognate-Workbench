@@ -301,11 +301,14 @@ test("J-CHANGES: a routine, a limit and who holds a role change by the same way,
     expect((await says(l, id, found[0]!, { ...base, kind: "resource.change", target: "crane", terms: { amount: 2 } })).because).toContain("2 already");
 
     // A role is filled by what a team can do. Those that may not hold it are passed over, and one that is named is refused.
-    const makes = (title: string, more: Partial<Manifest> = {}, held = machineHeld) => start(app, title, shop(title.toLowerCase(), { interactions: [step("look", "Clerk", { resource: "Clean floor" }), step("settle", "Gate", { kind: "settlement", after: ["look"] })], ...more }), held);
+    const makes = (title: string, more: Partial<Manifest> = {}, held = machineHeld) => start(app, title, shop(title.toLowerCase(), { interactions: [step("look", "Clerk", { resource: "Clean floor" })], ...more }), held); // Hall settles it: a gate of their own would be the same program
     const asks = await start(app, "Hall", shop("hall", { interactions: [step("wash", "Washer", { resource: "Clean floor" }), step("check", "Checker", { kind: "review", reviews: "wash" }), step("settle", "Gate", { kind: "settlement", after: ["check"] })], roles: [{ name: "Washer" }, { name: "Checker" }, { name: "Gate" }, { name: "Manager" }, { name: "Clerk" }] }),
       [holds("Washer", "program", "facts.present", "shelf"), holds("Checker", "institution", await makes("Alpha")), ...machineHeld]);
     const hall = await cases(app, asks, spots), need = (more: Any = {}) => says(l, asks, hall[0]!, { ...base, evidence: hall, kind: "capability.need", terms: { role: "Washer", ...more } });
     expect((await need()).because).toContain("Alpha"); // it checks this very work, so it may not do it
+    // Gated by the program that settles Hall's work: it could never do this for Hall, so it is not proposed.
+    await makes("Gated", { interactions: [step("look", "Clerk", { resource: "Clean floor" }), step("settle", "Gate", { kind: "settlement", after: ["look"] })] });
+    expect((await need()).because).toContain("would do settle there and settle for Hall");
     const beta = await makes("Beta"), fit = await need();
     expect([fit.status, fit.terms.binding.participant]).toEqual(["waiting", beta]);
     expect((await need({ binding: { substrate: "program", participant: "no.such.program" } })).status).toBe("refused");

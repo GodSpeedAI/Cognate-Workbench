@@ -235,7 +235,7 @@ liveSettlementTest("J-CELL-AUTHORITY: FED-4/FED-5/FED-9/FED-15 live scope, immed
     expect((await joinedDirect.ask("ok-one")).ok).toBe(true);
     expect(await joinedDirect.ask("too-many")).toMatchObject({ ok: false, later: true, refused: expect.stringContaining("as much open") });
     // Handed-on scope under real SEA-Forge: Front allowed for directPeer, Supplier NOT allowed -> refused until policy permits it!
-    const front = await start(plant, "Front", { ...manifest([step("deliver", "Supplier"), step("settle", "Manager", { kind: "settlement", after: ["deliver"], requires_person: true })]), namespace: "front" }, [holds("Supplier", "institution", supplier), holds("Manager", "person", "Mara")]);
+    const front = await start(plant, "Front", { ...manifest([step("deliver", "Supplier"), step("settle", "Manager", { kind: "settlement", after: ["deliver"], requires_person: true })]), namespace: "front" }, [holds("Supplier", "institution", supplier), holds("Manager", "person", "Nora")]);
     const invFront = await go(plant, "cell.invite", { institutionId: front, name: "FrontCaller", url: `http://127.0.0.1:${plant.app.cellPort}`, workspaceId: plant.workspaceId, limits: { open: 2, perDay: 5 }, expiresAt: new Date(Date.now() + DAY).toISOString() });
     const frontPeer = handmade("front-peer"), joinedFront = await frontPeer.join(invFront.code);
     await allow.take("yes", [{ resource: `cell:${frontPeer.cellId}/institution:${front}` }]); // note: Supplier NOT allowed for frontPeer!

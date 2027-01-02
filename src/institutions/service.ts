@@ -690,7 +690,12 @@ export class InstitutionsService {
     const { teams, full } = await this.free(tenant, all.filter((id) => id !== record.institutionId));
     for (const t of teams) {
       const binding: Binding = { role, substrate: "institution", participant: t.record.institutionId, instructions: "", reason: `${t.record.title} makes ${steps[0]!.resource}, and has ${t.open} open` };
-      try { this.fits(record, binding); return { binding, because: binding.reason }; }
+      try {
+        const bindings = this.fits(record, binding);
+        // Somebody who could never do it for this team is no answer. Only what is sure in every case counts, as there is no case yet.
+        for (const i of steps) { const clash = await this.clashes(tenant, { team: record.title, manifest: record.manifest, bindings, c: { steps: {}, facts: {} }, step: i.id }, t.record); if (clash) throw new Error(clash); }
+        return { binding, because: binding.reason };
+      }
       catch (error) { refused.push(`${t.record.title}: ${error instanceof Error ? error.message : String(error)}`); }
     }
     throw new Error(`Nobody at work here can hold ${role}${refused.length ? `. ${refused.join("; ")}` : full.length ? `. ${full.join(", ")} could, and has no room` : ""}`);
@@ -858,7 +863,9 @@ export class InstitutionsService {
       if (may && "allowed" in may && slot) delete slot.refused;
       const bad = decision === "fails" || decision === "refused";
       const selfCellId = this.cells ? await this.cells.selfCellId() : undefined;
-      const mine = bad ? undefined : barredBy(record.manifest, revision.bindings, c, id, whoWould(interaction, revision.bindings, selfCellId, ctx.actor.id), false, selfCellId);
+      const who = bad ? [] : whoWould(interaction, revision.bindings, selfCellId, ctx.actor.id), mine = barredBy(record.manifest, revision.bindings, c, id, who, false, selfCellId);
+      const theirs = bad || mine ? undefined : upTo(await this.lineage(ctx.tenant, c), who, selfCellId);
+      if (theirs) throw new Error(`You are to do ${theirs.step.id} for ${theirs.team}, which this is for, and nobody checks or settles what they worked on, so ${id} needs somebody else. Nothing was recorded. Name another holder for ${interaction.performed_by} here, or for ${theirs.step.performed_by} there`);
       if (mine) throw new Error(`You had a hand in ${mine.id}, and nobody checks or settles what they worked on, so ${id} needs somebody else. Nothing was recorded. Name another person for ${interaction.performed_by}`);
       // The approved model asks for something to show for it. Without that it is not done, whoever says so.
       if (decision === "done" && interaction.evidence && !note.trim()) throw new Error(`Say what shows it: ${interaction.evidence}`);
@@ -1098,7 +1105,7 @@ export class InstitutionsService {
       const there = await this.institution(ctx.tenant, participant).catch(() => undefined), caseId = childOf(requestId);
       if (there?.record.status !== "active") return { failed: `${step.id} is held by a team that is not at work` };
       // Before anything is begun there. What has begun is looked at step by step, where it is done.
-      const clash = run.childId ? undefined : await this.clashes(ctx.tenant, record, revision.bindings, c, step, there.record);
+      const clash = run.childId || (await this.read(ctx.tenant, caseThread(caseId))).record ? undefined : await this.clashes(ctx.tenant, { team: record.title, manifest: record.manifest, bindings: revision.bindings, c, step: step.id }, there.record);
       if (clash) return { failed: clash, another: true };
       if (!run.childId && !(await this.standing.openCases(ctx.tenant)).has(caseId) && (await this.free(ctx.tenant, [participant])).full.length && !(await this.read(ctx.tenant, caseThread(caseId))).record) return { waiting: `${there.record.title} has no room for ${step.id} now` };
       const inheritedClaims = c.origin?.claims !== undefined ? c.origin.claims : c.claims;
@@ -1125,36 +1132,37 @@ export class InstitutionsService {
 
   /** Why a step is not given to whoever is named for it: they did what it checks, here, or are to check or settle it for whoever asked. */
   private async needsAnother(record: Institution, revision: Revision, c: InstitutionCase, item: PlanItem, tenant: string): Promise<string | undefined> {
-    const selfCellId = this.cells ? await this.cells.selfCellId() : undefined;
+    const selfCellId = this.cells ? await this.cells.selfCellId() : undefined, up = await this.lineage(tenant, c);
     for (const id of item.interactions) {
       const step = record.manifest.interactions.find((i) => i.id === id)!, who = whoWould(step, revision.bindings, selfCellId);
       if (!who.length) continue;
       const name = revision.bindings.find((b) => b.role === step.performed_by)!.participant, did = barredBy(record.manifest, revision.bindings, c, id, who, false, selfCellId);
       if (did) return `${id} needs somebody else: ${name} had a hand in ${did.id}, and nobody checks or settles what they worked on. Name another holder for ${step.performed_by}`;
-      const above = await this.above(tenant, c, who, selfCellId);
+      const above = upTo(up, who, selfCellId);
       if (above) return `${id} was not given to ${name}: they are to do ${above.step.id} for ${above.team}, which this is for, and nobody checks or settles what they worked on. Name another holder for ${step.performed_by} here, or for ${above.step.performed_by} there`;
     }
     return undefined;
   }
-  /** The step of a team this case is for, however far up on this machine, that these people are to do or did, and could not once they had worked here. */
-  private async above(tenant: string, c: Pick<InstitutionCase, "origin">, who: readonly string[], selfCellId?: string): Promise<{ readonly step: Interaction; readonly team: string } | undefined> {
-    for (let at = c.origin, left = MAX_CHAIN; at?.kind === "institution" && at.step && left > 0; left--) {
+  /** The cases this one is for, from the nearest up, on this machine. Read once for everybody who is looked at. */
+  private async lineage(tenant: string, c: Pick<InstitutionCase, "origin">): Promise<Above[]> {
+    const found: Above[] = [];
+    for (let at = c.origin; at?.kind === "institution" && at.step && found.length < MAX_CHAIN;) {
       const parent: InstitutionCase | undefined = (await this.read<InstitutionCase>(tenant, caseThread(at.id))).record;
-      if (!parent) return undefined;
-      const { record } = await this.institution(tenant, parent.institutionId), step = barredBy(record.manifest, revisionOf(record, parent.revision).bindings, parent, at.step, who, true, selfCellId);
-      if (step) return { step, team: record.title };
+      if (!parent) break;
+      const { record } = await this.institution(tenant, parent.institutionId);
+      found.push({ team: record.title, manifest: record.manifest, bindings: revisionOf(record, parent.revision).bindings, c: parent, step: at.step });
       at = parent.origin;
     }
-    return undefined;
+    return found;
   }
-  /** Why this team cannot do the step: somebody sure to work on it there is to check or settle it here, or further up. Another machine's people are not known here. */
-  private async clashes(tenant: string, record: Institution, bindings: readonly Binding[], c: InstitutionCase, step: Interaction, there: Institution): Promise<string | undefined> {
-    const selfCellId = this.cells ? await this.cells.selfCellId() : undefined, held = bindingsOf(there);
-    for (const i of there.manifest.interactions.filter((x) => applies(x, c.facts))) {
-      const who = whoWould(i, held, selfCellId);
-      if (!who.length) continue;
-      const here = barredBy(record.manifest, bindings, c, step.id, who, true, selfCellId), up = here ? { step: here, team: record.title } : await this.above(tenant, c, who, selfCellId);
-      if (up) return `${step.id} was not handed to ${there.title}: ${held.find((b) => b.role === i.performed_by)!.participant} would do ${i.id} there and ${up.step.id} for ${up.team}, and nobody checks or settles what they worked on. Name another holder for ${i.performed_by} there, or for ${up.step.performed_by} at ${up.team}`;
+  /** Why this team cannot do the step: it, or somebody sure to work on it there, is to check or settle it here, or further up. Another machine's people are not known here. */
+  private async clashes(tenant: string, here: Above, there: Institution): Promise<string | undefined> {
+    const selfCellId = this.cells ? await this.cells.selfCellId() : undefined, held = revisionOf(there, there.revision), up = [here, ...(await this.lineage(tenant, here.c))], step = here.step;
+    const itself = upTo(up, [doer(there.institutionId)], selfCellId);
+    if (itself) return `${step} was not handed to ${there.title}: that team is to do ${itself.step.id} for ${itself.team}, and nobody checks or settles what they worked on. Name another holder for one of the two`;
+    for (const i of there.manifest.interactions.filter((x) => sure(there.manifest, x, { steps: {}, facts: here.c.facts }, held.without))) {
+      const above = upTo(up, whoWould(i, held.bindings, selfCellId), selfCellId);
+      if (above) return `${step} was not handed to ${there.title}: ${held.bindings.find((b) => b.role === i.performed_by)!.participant} would do ${i.id} there and ${above.step.id} for ${above.team}, and nobody checks or settles what they worked on. Name another holder for ${i.performed_by} there, or for ${above.step.performed_by} at ${above.team}`;
     }
     return undefined;
   }
@@ -1165,7 +1173,7 @@ export class InstitutionsService {
     const { teams, full } = await this.free(tenant, (step.resource ? await this.standing.able(tenant, step.resource) : []).filter((id) => !chain.includes(id)));
     for (const t of teams) {
       if (compilePlan(t.record.manifest, bindingsOf(t.record)).blockers.length) continue;
-      const clash = await this.clashes(tenant, record, revision.bindings, c, step, t.record);
+      const clash = await this.clashes(tenant, { team: record.title, manifest: record.manifest, bindings: revision.bindings, c, step: step.id }, t.record);
       if (clash) { passed ??= clash; continue; }
       try { assertSeparated(revision.bindings.map((b) => (b.role === step.performed_by ? { ...b, participant: t.record.institutionId } : b)), record.manifest); return t.record.institutionId; } catch { /* It may not hold this role. The next one may. */ }
     }
@@ -1389,12 +1397,24 @@ const pairsOf = (manifest: Manifest): { readonly check: Interaction; readonly wo
 export function barredBy(manifest: Manifest, bindings: readonly Binding[], c: Pick<InstitutionCase, "steps" | "facts">, id: string, who: readonly string[], ahead = false, selfCellId?: string): Interaction | undefined {
   return pairsOf(manifest).flatMap(({ check, work }) => (check.id === id ? [work] : work.id === id ? [check] : [])).find((other) => {
     const status = c.steps[other.id]?.status;
-    if (status === "skipped" || (status !== "done" && !(ahead && applies(other, c.facts)))) return false;
+    if (status === "skipped" || (status !== "done" && !(ahead && sure(manifest, other, c)))) return false;
     return whoDid(other, bindings, status === "done" ? c : { steps: {} }, selfCellId).some((w) => who.includes(w));
   });
 }
-/** Whether a step is sure to be done. One whose condition cannot be read yet is not. */
-const applies = (i: Interaction, facts: InstitutionCase["facts"]): boolean => i.when === null || compare(parseCondition(i.when)!, facts) === true;
+/** Whether a step is sure to be done: not left out, its condition known to be true, and what it reviews sure to be done as well. */
+const sure = (manifest: Manifest, i: Interaction, c: Pick<InstitutionCase, "steps" | "facts">, without: readonly string[] = []): boolean => {
+  const status = c.steps[i.id]?.status, of = i.reviews ? manifest.interactions.find((x) => x.id === i.reviews) : undefined;
+  if (status === "done") return true;
+  if (status === "skipped" || without.includes(i.id) || (i.when !== null && !c.steps[i.id]?.forced && compare(parseCondition(i.when)!, c.facts) !== true)) return false;
+  return !of || sure(manifest, of, c, without);
+};
+/** A case that waits for work, and its step that does. */
+interface Above { readonly team: string; readonly manifest: Manifest; readonly bindings: readonly Binding[]; readonly c: Pick<InstitutionCase, "steps" | "facts" | "origin">; readonly step: string }
+/** The nearest step that these people did or are to do in the cases above, and could not once they had worked on this. */
+const upTo = (cases: readonly Above[], who: readonly string[], selfCellId?: string): { readonly step: Interaction; readonly team: string } | undefined => {
+  for (const at of cases) { const step = who.length ? barredBy(at.manifest, at.bindings, at.c, at.step, who, true, selfCellId) : undefined; if (step) return { step, team: at.team }; }
+  return undefined;
+};
 /** Who a step would be done by, as its holder is named now. With an account: by that account. */
 const whoWould = (i: Interaction, bindings: readonly Binding[], selfCellId?: string, actorId?: string): string[] => whoDid(i, bindings, { steps: actorId ? { [i.id]: { status: "done", by: actorId } } : {} }, selfCellId);
 

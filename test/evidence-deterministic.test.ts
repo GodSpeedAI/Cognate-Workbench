@@ -591,7 +591,8 @@ describe("EVID-4: CEP evaluation criterion commitment and independent mutation d
     cRec.steps["settle-work"] = { status: "done", by: "alice", workers: ["actor:alice"] };
     await h.institutions.write("local", caseThread(opened.caseId), cRec, cGot.version);
     const stopped = await h.cmd<{ status: string; reason: string }>("institution.advance", { institutionId: localId, caseId: opened.caseId }, "mara");
-    expect(stopped.status).toBe("stopped");
+    // Nothing stood in the way before: this is the rule at the end, which has the last word whatever was asked earlier.
+    expect(stopped).toMatchObject({ status: "stopped", reason: "settle-work was made by someone who did the work, so the case cannot be settled" });
     const afterStop = (await h.institutions.read<InstitutionCase>("local", caseThread(opened.caseId))).record!;
     expect(afterStop.steps["settle-work"]?.status).toBe("failed");
     const retried = await h.cmd<{ status: string }>("institution.advance", { institutionId: localId, caseId: opened.caseId }, "mara");
@@ -651,5 +652,39 @@ describe("EVID-4: CEP evaluation criterion commitment and independent mutation d
     // Alice is not even asked: what she did stays hers under the old role.
     expect(rbAfterRebind).toMatchObject({ status: "stopped", another: true, reason: expect.stringContaining("settle-work needs somebody else: Alice had a hand in do-work") });
     expect(rbAfterRebind.steps["settle-work"]).toEqual({ status: "pending" });
+  });
+});
+
+describe("Who may do a step is asked before the work is given out (#185)", () => {
+  const roles = (...names: string[]) => ({ roles: names.map((name) => ({ name })) });
+  const supply: Manifest = { ...manifest([step("make", "Maker", { resource: "widget" }), step("verify", "Verifier", { after: ["make"] }), step("gate", "Gate", { kind: "settlement", after: ["verify"] })]), ...roles("Maker", "Verifier", "Gate"), namespace: "elig-supply" };
+  const shop: Manifest = { ...manifest([step("deliver", "Supplier"), step("release", "Manager", { kind: "settlement", after: ["deliver"] })]), ...roles("Supplier", "Manager"), namespace: "elig-shop" };
+  const teams = async (h: ReturnType<typeof makeMemory>, verifier: string) => {
+    const supplier = await startTeam(h, "Supplier", supply, [holds("Maker", "program", "facts.present", "shelf"), { ...holds("Verifier", "person", verifier), actorId: verifier.toLowerCase() }, holds("Gate", "program", "facts.compare", "size >= 0")]);
+    return { supplier, shop: await startTeam(h, "Shop", shop, [holds("Supplier", "institution", supplier), { ...holds("Manager", "person", "Sam"), actorId: "sam" }]) };
+  };
+  const open = (h: ReturnType<typeof makeMemory>, institutionId: string) => h.cmd<{ caseId: string }>("institution.open_case", { institutionId, text: "Fill shelf A", facts: { shelf: "A", size: 1 } }, "mara");
+  const read = async (h: ReturnType<typeof makeMemory>, caseId: string) => h.institutions.read<InstitutionCase>("local", caseThread(caseId));
+
+  test("a step that a person approved to leave out keeps nobody away", async () => {
+    const h = makeMemory(), t = await teams(h, "Sam");
+    const first = await open(h, t.shop);
+    expect((await read(h, first.caseId)).record).toMatchObject({ status: "stopped", another: true });
+    await h.institutions.reshape("local", t.supplier, { without: ["verify"], always: [] }, { tenant: "local", actor: { id: "mara" } } as unknown as HandlerContext);
+    const second = await open(h, t.shop);
+    expect((await read(h, second.caseId)).record).toMatchObject({ status: expect.stringMatching(/running|waiting/), steps: { deliver: { status: expect.stringMatching(/working|done/) } } });
+  });
+
+  test("work that had begun before a restart is found again, whoever holds the role for new cases by now", async () => {
+    const h = makeMemory(), t = await teams(h, "Kim"), { caseId } = await open(h, t.shop);
+    const was = await read(h, caseId), childId = was.record!.runs["0"]!.childId!;
+    expect(childId).toBeDefined();
+    // Stopped after the other team had opened its case, and before this one had written that down.
+    const { childId: _lost, ...run } = was.record!.runs["0"]!;
+    await h.institutions.write("local", caseThread(caseId), { ...was.record!, runs: { "0": run } }, was.version);
+    await h.cmd("institution.rebind", { institutionId: t.supplier, expectedRevision: 1, role: "Verifier", binding: { ...holds("Verifier", "person", "Sam"), actorId: "sam" } }, "mara");
+    await h.cmd("institution.advance", { institutionId: t.shop, caseId }, "mara");
+    const now = (await read(h, caseId)).record!;
+    expect([now.status === "stopped", now.runs["0"]!.childId]).toEqual([false, childId]);
   });
 });

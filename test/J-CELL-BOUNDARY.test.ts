@@ -86,7 +86,7 @@ test("J-CELL-BOUNDARY: another team, other words under the same name, or more th
     expect(await handmade("stranger").tell(a.to, "offers", {})).toEqual({ http: 403 });
 
     // A team that hands the work on to another team here asks again, for that team, and still in the name of the cell it is for.
-    const front = await start(plant, "Front", { ...manifest([step("deliver", "Supplier"), step("settle", "Manager", { kind: "settlement", after: ["deliver"], requires_person: true })]), namespace: "front" }, [holds("Supplier", "institution", supplier), holds("Manager", "person", "Mara")]);
+    const front = await start(plant, "Front", { ...manifest([step("deliver", "Supplier"), step("settle", "Manager", { kind: "settlement", after: ["deliver"], requires_person: true })]), namespace: "front" }, [holds("Supplier", "institution", supplier), holds("Manager", "person", "Nora")]);
     book.policy = (q) => (q.resource.endsWith(supplier) && q.claims.handed_on_from ? "deny" : "allow");
     const second = handmade("second"), b = await second.join((await invite({ institutionId: front })).code);
     await b.ask("r3"); await turn(); await turn();

@@ -205,7 +205,7 @@ test("J-CELL-GATE: a yes to take work on is for the team as it was then, in ever
 
 test("J-CELL-GATE: work handed on stays under the very permission it came in by, and ends with it", async () => {
   await host(async ({ plant, book, supplier, invite, turn }) => {
-    const front = await start(plant, "Front", { ...manifest([step("deliver", "Supplier"), step("settle", "Manager", { kind: "settlement", after: ["deliver"], requires_person: true })]), namespace: "front" }, [holds("Supplier", "institution", supplier), holds("Manager", "person", "Mara")]);
+    const front = await start(plant, "Front", { ...manifest([step("deliver", "Supplier"), step("settle", "Manager", { kind: "settlement", after: ["deliver"], requires_person: true })]), namespace: "front" }, [holds("Supplier", "institution", supplier), holds("Manager", "person", "Nora")]);
     const shop = handmade("shop"), direct = await shop.join((await invite()).code), { code, id } = await invite({ institutionId: front }), through = await shop.join(code);
     book.policy = (q) => (q.claims.step === "settle" && q.resource.endsWith(supplier) ? "ask" : "allow");
     await through.ask("r1"); await turn(); await turn();
