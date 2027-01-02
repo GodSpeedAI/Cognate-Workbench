@@ -3,7 +3,7 @@
 // Zero HTTP servers, zero PostgreSQL/SQLite, zero external binaries.
 import { describe, expect, test } from "bun:test";
 import { wider } from "../src/institutions/changes.ts";
-import { holdKey, mandateEvidenceMet, type Mandate, type Terms } from "../src/institutions/mandates.ts";
+import { ENVELOPE, holdKey, mandateEvidenceMet, type Mandate, type Terms } from "../src/institutions/mandates.ts";
 import { decisionDigest } from "../src/institutions/service.ts";
 import { caseThread, institutionThread, mandateThread } from "../src/institutions/store.ts";
 import { settlementTold } from "../src/institutions/authority.ts";
@@ -84,6 +84,11 @@ describe("Standing responsibilities deterministic (service-free)", () => {
       const { [missing]: _omit, ...rest } = full;
       await expect(h.cmd("mandate.propose", { institutionId: inst, ...rest })).rejects.toThrow();
     }
+    // Without its envelope, or any part of it, there is no duty; what would widen it is nothing unless it is named.
+    for (const part of ENVELOPE) { const { [part]: _omit, ...rest } = full; await expect(h.cmd("mandate.propose", { institutionId: inst, ...rest })).rejects.toThrow(`needs its envelope: say its ${part}`); }
+    { const { claims: _c, allows: _a, ...rest } = full, other = makeInMemoryInstitutions(), id = await activateTeam(other, "Packing", m, machineBindings);
+      await other.cmd("mandate.propose", { institutionId: id, ...rest });
+      const [d] = (await other.cmd<{ mandates: { terms: Terms }[] }>("mandate.list", {})).mandates; expect([d!.terms.claims, d!.terms.allows ?? []]).toEqual([[], []]); }
     // Every required limit field (including payment) must be explicitly supplied.
     for (const part of ["open", "perDay", "tokens", "payment"]) {
       const { [part]: _omit, ...limits } = full.limits as Record<string, unknown>;

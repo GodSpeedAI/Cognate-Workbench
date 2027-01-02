@@ -51,6 +51,11 @@ export interface PendingDisposition {
   readonly reason?: string;
 }
 interface Episode { readonly caseId: string; /** What was allowed to be paid, by the case that pays it: the one it was opened for, and any that another team does for it. */ each?: Record<string, number>; readonly why: string; readonly at: string; status: "open" | "done" | "settled" | "stopped" | "rejected"; awaitingSettlement?: true; endedAt?: string; tokens: number; /** What it says it pays. */ late?: readonly string[]; paid?: number }
+/**
+ * The envelope of a duty, which everything it does stays inside: the one folder it works in and how much it may do. A duty
+ * without either is refused. `claims` and `allows` widen it by name; left out, they are empty and grant nothing.
+ */
+export const ENVELOPE = ["workspaceId", "limits"] as const satisfies readonly (keyof Terms)[];
 export interface Terms {
   readonly title: string; readonly direction: string; readonly serves: { readonly kind: "policy" | "measure" | "step"; readonly name: string }; readonly owner: string;
   readonly watches: readonly Watch[]; readonly doneWhen: readonly string[]; readonly facts: Facts; readonly workspaceId: string; readonly startNow: boolean;
@@ -425,6 +430,7 @@ export class StandingWork {
       return { kind: "event", source: name(w.source, "source"), type: name(w.type, "type"), when };
     });
     if (!watches.length) throw new Error("Say what should set this off");
+    for (const part of ENVELOPE) if (input[part] === undefined || input[part] === null) throw new Error(`A duty needs its envelope: say its ${part}`);
     const limits = object(input.limits, "limits"), expiresAt = words(input.expiresAt, "expiresAt", 40), until = Date.parse(expiresAt);
     if (!Number.isFinite(until) || until <= this.now() || until > this.now() + MAX_YEARS_MS) throw new Error("Say when this ends or is looked at again, at most a year ahead");
     const doneWhen = list(input.doneWhen, "doneWhen", 12).map((d) => words(d, "doneWhen", 500));
