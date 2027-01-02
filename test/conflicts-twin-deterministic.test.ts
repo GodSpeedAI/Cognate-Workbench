@@ -122,6 +122,19 @@ describe("CONF-4 deterministic: what an Expert suspects needs evidence, stays a 
     for (const [subject, evidence] of [["a step Beta owns", [w.caseId]], ["the step of Beta", [w.caseId, other]], ["what Beta does", [other]]] as const) await w.hear({ with: w.B, class: "downstream-effect", subject, evidence });
     expect((await w.all()).map((c) => c.talk.length)).toEqual([3]);
   });
+  test("a repeat that only shows one more case adds that case, also after the talk has ended", async () => {
+    const w = await between(), look = async (shelf: string) => (await go(w.app, "institution.open_case", { institutionId: w.A, text: "Look again", facts: { shelf, stock: 1 } })).caseId as string;
+    const [two, three] = [await look("B"), await look("C")], say = (subject: string, because: string, ...evidence: string[]) => w.hear({ with: w.B, class: "downstream-effect", subject, because, evidence });
+    await say("a step Beta owns", "It waits", w.caseId); await say("a step Beta owns", "It waits", w.caseId, two);
+    await say("what Beta does", "It waits for Beta", two);
+    expect((await w.all()).map((c) => c.talk.length)).toEqual([2]);
+    for (let i = 3; i <= MAX_TALK; i++) await say("a step Beta owns", `It waits, ${i}`, w.caseId);
+    await say("a step Beta owns", "Once more", three);
+    const [c] = await w.all();
+    expect(c!.talk).toHaveLength(MAX_TALK);
+    expect(c!.also).toEqual([two, three]);
+    expect(w.app.memory.institutions.standing.conflicts.item(c!)!.evidence.map((e) => e.step)).toEqual([w.caseId, two, three]);
+  });
   test("a report about a team is never lost: once a question takes no more words, the next one is a question of its own", async () => {
     const w = await between();
     for (let i = 1; i <= MAX_TALK; i++) await w.hear({ with: w.B, class: "downstream-effect", subject: `a step Beta owns, ${i}` });
