@@ -11,6 +11,9 @@ test("MAND-7: records for one limit do not support a concern that claims another
   const off = (shows: string, reason: string) => offConcern(parseCondition(shows)!, reason, "Prices", reason);
   expect(off("price > 5", "The price is above 100 again and again")).toContain("another limit");
   expect(off("price > 100", "The price is above 5")).toContain("another limit");
+  for (const said of ["The price is above EUR 100", "The price is 100 or more", "The price passed 100", "The price is above 5, and the price is above 100"]) expect(off("price > 5", said)).toContain("another limit");
+  for (const other of ["too high in over 3 cases", "high for more than 2 days", "high at least 3 times", "high, up to 250 in places", "over 1 million"]) expect(off("price > 100", `The price is ${other}`)).toBeNull();
+  expect(offConcern(parseCondition("stock < 5")!, "The stock is low", "Order at least 20 units", "")).toBeNull();
   for (const reason of ["The price is above 100", "price > 100", "The price was more than $100 in 3 cases", "The price is too high"]) expect(off("price > 100", reason)).toBeNull();
   expect(off("price > 1000", "The price is over 1,000")).toBeNull();
   expect(off("price < 2.5", "The price is below 2,5")).toBeNull();

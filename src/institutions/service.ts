@@ -972,8 +972,9 @@ export class InstitutionsService {
         // The fact is there. What only waited for it has not begun: it starts as any other step does, if it may.
         for (const id of item.interactions) if (c.steps[id]!.status === "waiting" && !c.steps[id]!.asked) c.steps[id] = { ...c.steps[id]!, status: "pending" };
       }
-      // A step a person was asked for, or that another team has, is under way already.
-      if (!stepsOf(item, c).some((s) => s.status === "waiting" || (s.status === "working" && !s.held)) && !(await mayGo())) continue;
+      // A step a person was asked for, or that another team has on record, is under way already. One that only waits to be handed over is not.
+      const begun = item.kind === "institution" ? c.runs[n]?.childId !== undefined : stepsOf(item, c).some((s) => s.status === "waiting" || (s.status === "working" && !s.held));
+      if (!begun && !(await mayGo())) continue;
       const other = stepsOf(item, c).some((s) => s.status === "waiting" || s.status === "working") ? undefined : await this.needsAnother(record, revision, c, item, ctx.tenant);
       if (other) { stop(other); c.another = true; return save(); }
       const may = await this.mayGoOn(record, c, item, n, ctx.tenant);
@@ -1160,7 +1161,7 @@ export class InstitutionsService {
     if (got.status !== "done") return { waiting: (got.status === "running" ? got.reason || `${participant.startsWith("cell:") ? "The other cell" : "The other team"} is working on it` : got.status === "stopped" ? `The other team has stopped: ${got.reason}` : `The other team is waiting: ${got.reason}`).slice(0, 600) };
     const review = step.kind === "review" || step.reviews !== null;
     // Finished is not accepted. A check counts when somebody there says that it holds.
-    if (review && !got.holds) { if (ended) await ended("done", got.receipt); return { failed: `${step.id} is not decided: ${participant.startsWith("cell:") ? "the other cell" : "the other team"} finished its work, and nobody there checked or settled it` }; }
+    if ((review || step.kind === "settlement") && !got.holds) { if (ended) await ended("done", got.receipt); return { failed: `${step.id} is not decided: ${participant.startsWith("cell:") ? "the other cell" : "the other team"} finished its work, and nobody there checked or settled it` }; }
     c.steps[step.id] = { ...c.steps[step.id]!, status: "done", note: returnedNote(got.settlement), output: got.output, verdict: review ? "holds" : null, by: run.cell ?? participant, workers: named === ANY ? [...new Set([participant.toLowerCase(), ...got.workers])] : got.workers, ...(got.receipt ? { receipt: got.receipt } : {}), tokens: got.tokens, endedAt: this.now(), startedAt: c.steps[step.id]!.startedAt ?? this.now() };
     if (ended) await ended("done", got.receipt);
     return {};
@@ -1196,6 +1197,8 @@ export class InstitutionsService {
   /** Why this team cannot do the step: it, or somebody sure to work on it there, is to check or settle it here, or further up. Another machine's people are not known here. */
   private async clashes(tenant: string, here: Above, there: Institution): Promise<string | undefined> {
     const selfCellId = this.cells ? await this.cells.selfCellId() : undefined, held = revisionOf(there, there.revision), up = [here, ...(await this.lineage(tenant, here.c))], step = here.step;
+    const asked = here.manifest.interactions.find((i) => i.id === step);
+    if (asked && decides(asked) && !there.manifest.interactions.some((i) => decides(i) && !held.without?.includes(i.id))) return `${step} was not handed to ${there.title}: it asks whether the work holds, and no step there checks or settles anything`;
     const itself = upTo(up, [doer(there.institutionId)], selfCellId);
     if (itself) return `${step} was not handed to ${there.title}: that team is to do ${itself.step.id} for ${itself.team}, and nobody checks or settles what they worked on. Name another holder for one of the two`;
     for (const i of there.manifest.interactions.filter((x) => sure(there.manifest, x, { steps: {}, facts: here.c.facts }, held.without))) {
@@ -1225,7 +1228,7 @@ export class InstitutionsService {
     const made = record.manifest.interactions.filter((i) => c.steps[i.id]!.status === "done"), told = made.filter((i) => c.steps[i.id]!.output);
     return {
       childId: c.caseId, status: c.closed ? "closed" : c.status, reason: doubt?.reason ?? c.reason, tokens: tokensOf(c), settlement: settlementShown(doubt, record.manifest, c),
-      ...(c.status === "done" && made.some((i) => i.kind === "settlement" || c.steps[i.id]!.verdict === "holds") ? { holds: true as const } : {}),
+      ...(c.status === "done" && made.some((i) => decides(i) && c.steps[i.id]!.verdict !== "fails") ? { holds: true as const } : {}),
       output: told.map((i) => `${i.id}: ${c.steps[i.id]!.output}`).join("\n").slice(0, MAX_OUTPUT),
       workers: [...new Set(made.flatMap((i) => { const who = whoDid(i, bindings, c), by = c.steps[i.id]!.by; return who.length || !by ? who : [by.startsWith("cell:") ? doer(by) : `actor:${by.trim()}`]; }))],
     };
@@ -1448,6 +1451,8 @@ const sure = (manifest: Manifest, i: Interaction, c: Pick<InstitutionCase, "step
   if (status === "skipped" || without.includes(i.id) || (i.when !== null && !c.steps[i.id]?.forced && compare(parseCondition(i.when)!, c.facts) !== true)) return false;
   return !of || sure(manifest, of, c, without);
 };
+/** A step that says whether work holds, and not only that it is finished. */
+const decides = (i: Interaction): boolean => i.kind === "settlement" || i.kind === "review" || i.reviews !== null;
 /** A case that waits for work, and its step that does. */
 interface Above { readonly team: string; readonly manifest: Manifest; readonly bindings: readonly Binding[]; readonly c: Pick<InstitutionCase, "steps" | "facts" | "origin">; readonly step: string }
 /** The nearest step that these people did or are to do in the cases above, and could not once they had worked on this. */

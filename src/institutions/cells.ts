@@ -48,7 +48,7 @@ const KEY = "institutions:cell-key", FRESH_MS = 5 * 60_000, MAX_BODY = 512 * 102
 const SOON_MS = 1_500;
 /** A yes counts for this long after SEA-Forge gave it. Whatever has not begun by then is asked about again. */
 export const FRESH_YES_MS = 5 * 60_000;
-/** What starts a step has to have been decided just before. Longer than one question is waited for, and no longer than it has to be. */
+/** What starts a step has to have been decided just before. Longer than one question is waited for, and no longer than it has to be. SEA-Forge is on this machine, so both read one clock. */
 const START_YES_MS = 10_000;
 /** What another cell offered is used for this long after it was heard. */
 const OFFER_MS = 5 * 60_000;
@@ -472,7 +472,8 @@ export class Cells {
     const request = requestOf(ask as unknown as Input), expected = sentExpected(request, host.cellId);
     const criterion = buildEvaluationCriterion({ caseId: about.caseId ?? "", operation: "cell.work.send", revision: 1, expected, committedAt: since });
     const inFlight = this.#said.get(said(participant, ask.requestId));
-    const retryTransmission = slot.held !== undefined && (!inFlight || (!inFlight.asking && this.now() >= inFlight.next && "waiting" in inFlight.said && inFlight.said.waiting.includes("cannot be reached")));
+    // Each time it goes out the other cell may begin with it, whatever it said before: every one of them rests on a yes of that moment.
+    const retryTransmission = slot.held !== undefined && (!inFlight || (!inFlight.asking && this.now() >= inFlight.next && "waiting" in inFlight.said));
     const said_ = await this.use(slot, question("cell.work.send", `cell:${host.cellId}`, me.cellId, [host.cellId, ask.requestId, request], since, { request, case: about.caseId ?? "", step, ...(host.permission ? { permission: host.permission } : {}), expires: host.expiresAt, expects: criterion.expected_digest, criterion_id: criterion.criterion_id, criterion_revision: criterion.revision, criterion_digest: criterionDigest(criterion), ...(asker ? { for_cell: asker } : {}), ...(ask.originPermission ? { origin_permission: ask.originPermission } : {}) }), { ...about, asks: `May this be given to ${host.name}, on another machine?` }, { fresh: retryTransmission || !inFlight });
     return "allowed" in said_ ? { allowed: slot.held = { ...said_.allowed, expected, criterion } } : said_;
   }
