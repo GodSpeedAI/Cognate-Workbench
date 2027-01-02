@@ -277,7 +277,7 @@ test("J-CONFLICTS review: of two who decide, neither says yes to a change alone;
       const { record } = await l.institutions.institution("local", id);
       await l.institutions.exclusive(() => l.institutions.standing.changes.propose("local", `change-two-${turned}`, { kind: "resource.change", target: `crane${turned}`, terms: { amount: 2 }, reason: "It is better", shows: "stock = 1", evidence: ran.slice(-3) }, { record, holder: "Ann", step: "look" }));
       const shown = async () => (await items(app)).find((i) => i.id === `change:change-two-${turned}`)!;
-      const before = await shown();
+      const before = await shown(), listed = async () => (await go(app, "change.list", {})).changes.find((c: Any) => c.id === `change-two-${turned}`);
       expect(before).toMatchObject({ choices: [], who: { holder: "" }, ifNothing: expect.stringContaining("let one person decide") });
       await expect(answer(app, before, "approve")).rejects.toThrow();
       const { institution } = await go(app, "institution.read", { institutionId: id });
@@ -285,8 +285,23 @@ test("J-CONFLICTS review: of two who decide, neither says yes to a change alone;
       const after = await shown();
       expect(after.who.holder).toBe("Mara");
       expect(after.choices.map((c: Any) => c.id)).toEqual(["approve", "decline"]);
-      await answer(app, after, "approve");
+      // By either way of answering: the list shows the digest that is asked for.
+      if (turned) await answer(app, after, "approve"); else await go(app, "change.answer", { changeId: "change-two-false", choice: "approve", expectedDigest: (await listed()).digest });
       expect((await l.institutions.standing.resources("local"))[`crane${turned}`]?.amount).toBe(2);
     }
+  });
+}, T);
+
+test("J-CONFLICTS review: whoever owns a duty does not say yes for two who decide on what it serves", async () => {
+  await withExpertApp(quiet, async (app) => {
+    const l = loop(app), form = shop("serves", { policies: [{ name: "P" }], roles: ["Clerk", "Gate", "Manager", "First", "Second"].map((name) => ({ name })) });
+    const decides = (id: string, role: string) => step(id, role, { kind: "decision", after: ["settle"], when: "risk = high", resource: "P" } as never);
+    const id = await start(app, "Serves", { ...form, interactions: [...form.interactions, decides("one", "First"), decides("two", "Second")] }, [...machineHeld.slice(0, 2), holds("Manager", "person", "Cy", "", "cy"), holds("First", "person", "Mara", "", "operator"), holds("Second", "person", "Bo", "", "bo")]);
+    const mandateId = await give(app, id, { serves: { kind: "policy", name: "P" } }), cases: string[] = [];
+    for (const shelf of ["A", "B", "C"]) cases.push((await go(app, "institution.open_case", { institutionId: id, facts: { stock: 1, shelf, risk: "none" }, text: "x" })).caseId);
+    const { record } = await l.institutions.institution("local", id);
+    const c = await l.institutions.exclusive(() => l.institutions.standing.changes.propose("local", "change-owned", { kind: "duty.revise", target: mandateId, terms: { direction: "Look twice" }, reason: "It is better", shows: "stock = 1", evidence: cases }, { record, holder: "Ann", step: "look" }));
+    expect(c).toMatchObject({ status: "waiting", decidedBy: { role: "", holder: "" } });
+    expect((await items(app)).find((i) => i.id === "change:change-owned")).toMatchObject({ choices: [], who: { holder: "" } });
   });
 }, T);

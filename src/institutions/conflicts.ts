@@ -356,19 +356,20 @@ export class Conflicts {
    * team or a role does, is answered for by whoever decides or settles in that team, and where programs do that, by its person if it
    * has only one.
    */
-  async decider(tenant: string, teams: readonly Institution[], subject: string, owners: readonly { readonly i: Institution; readonly role: string }[] = []): Promise<Decider> {
+  async decider(tenant: string, teams: readonly Institution[], subject: string | readonly string[], owners: readonly { readonly i: Institution; readonly role: string }[] = []): Promise<Decider> {
     const over = await this.above(tenant, teams), one = new Set(teams.map((t) => t.institutionId)).size === 1;
     const personBound = (i: Institution, role: string) => bindingsOf(i).some((b) => b.role === role && b.substrate === "person");
     const as = (x: Institution, role: string): Decider => {
       const b = bindingsOf(x).find((y) => y.role === role);
       return { institution: x.title, institutionId: x.institutionId, role, holder: b?.participant ?? "", ...(b?.actorId ? { actorId: b.actorId } : {}) };
     };
+    const subjects = new Set([subject].flat().map(low).filter(Boolean));
     const nobody: Decider = { institution: one ? teams[0]!.title : "No team above both", role: "", holder: "" };
     // Whoever it is, it is one person in every role that qualifies. Where several people qualify it is none of them: the order things
     // are declared in decides nothing, and nobody with less of a say steps in for them. Only a step that is not there is passed over.
     const pick = (i: Institution, roles: readonly string[]): Decider | undefined => (roles.length ? onePerson(roles.map((r) => as(i, r))) ?? nobody : undefined);
     const of = (i: Institution, kind: string, which: (s: Manifest["interactions"][number]) => boolean = () => true) => pick(i, i.manifest.interactions.filter((s) => s.kind === kind && personBound(i, s.performed_by) && which(s)).map((s) => s.performed_by));
-    const right = (i: Institution) => of(i, "decision", (s) => low(s.id) === low(subject) || low(s.resource) === low(subject));
+    const right = (i: Institution) => of(i, "decision", (s) => subjects.has(low(s.id)) || subjects.has(low(s.resource)));
     const head = (i: Institution) => of(i, "decision") ?? of(i, "settlement");
     const only = (i: Institution) => pick(i, bindingsOf(i).filter((b) => b.substrate === "person" && b.participant.trim() !== "").map((b) => b.role));
     for (const i of [...over, ...(one ? teams.slice(0, 1) : [])]) { const d = right(i); if (d) return d; }
