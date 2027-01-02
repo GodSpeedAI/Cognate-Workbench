@@ -129,7 +129,12 @@ async function withApp(options: Partial<ServerOptions>, run: (context: { page: P
 const composerOf = (page: Page) => page.getByRole("textbox", { name: /Message or run a task/ });
 const type = async (page: Page, text: string) => {
   await composerOf(page).fill(text);
-  await composerOf(page).press("Enter");
+  // Words still in the box were not taken yet, and a person presses again. Words that are gone from it must turn up.
+  await until(`"${text}" to be taken`, async () => {
+    await composerOf(page).press("Enter");
+    await Bun.sleep(500);
+    return !(await composerOf(page).inputValue()).includes(text);
+  });
 };
 const queuedRows = (page: Page) => page.getByRole("list", { name: "Queued messages" }).getByRole("listitem");
 
