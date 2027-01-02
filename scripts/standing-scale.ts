@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ContainmentConfig } from "../src/capabilities/containedWorkspace.ts";
 import { ExpertsService } from "../src/experts/service.ts";
+import { PROGRAMS } from "../src/institutions/programs.ts";
 import { StandingWork, mandateEvidenceMet } from "../src/institutions/mandates.ts";
 import { InstitutionsService, selfSettledDetail } from "../src/institutions/service.ts";
 import { caseThread, institutionThread, mandateThread } from "../src/institutions/store.ts";
@@ -105,7 +106,7 @@ const model = (n: number) => ({
 const bindings = roles.map((role, k) => (
   role === "Owner"
     ? { role, substrate: "person", participant: "Sam" }
-    : { role, substrate: "program", participant: k === working.length - 1 ? "facts.compare" : "facts.present", instructions: k === working.length - 1 ? "n >= 0" : "n" }
+    : { role, substrate: "program", participant: k === working.length - 1 ? "facts.compare" : "facts.present", instructions: k === working.length - 1 ? "n >= 0" : k === 0 ? "n" : "n, n" }
 ));
 
 const createTeam = async (
@@ -200,6 +201,8 @@ try {
     coordMs: [] as number[],
     evidenceMs: [] as number[],
     evidenceCpuMs: 0,
+    evidenceProductionCpuMs: 0,
+    settlementExecutionCpuMs: 0,
     settlementMs: [] as number[],
     settlementCpuMs: 0,
     evidenceProductionMs: [] as number[],
@@ -304,6 +307,14 @@ try {
 
   let batchStart = performance.now();
   let batchCount = 0;
+  // One step runs at a time here, so what the process uses while a step runs is that step's. The first step keeps the
+  // evidence and the last one settles; each is told by what it was asked to check. Starts are taken back after the loop.
+  const own = { ...PROGRAMS }, table = PROGRAMS as Record<string, (typeof PROGRAMS)[string]>;
+  for (const [name, p] of Object.entries(own)) table[name] = { ...p, run: (args, facts) => {
+    const before = process.cpuUsage(); const said = p.run(args, facts); const used = process.cpuUsage(before), ms = (used.user + used.system) / 1000;
+    if (args === "n >= 0") phase.settlementExecutionCpuMs += ms; else if (args === "n") phase.evidenceProductionCpuMs += ms;
+    return said;
+  } };
   for (let e = 0; e < events; e++) {
     const teamIdx = e % teams;
     const eventId = `e${e}`;
@@ -369,6 +380,7 @@ try {
   const sfWaitCpuAfter = seaForge?.metrics.callerWaitCpuMs ?? 0;
   const sfProcCpuAfter = seaForge ? await seaForge.procCpuMs() : null;
 
+  Object.assign(table, own);
   // Redelivery check (should produce zero additional settlements).
   const mandatesBeforeRedelivery = (await goOp("mandate.list", {})).mandates as { mandateId: string; institutionId: string; settled: number; episodes: { caseId: string; status: string }[] }[];
   const settledBeforeRedelivery = mandatesBeforeRedelivery.reduce((s, m) => s + m.settled, 0);
@@ -665,8 +677,8 @@ try {
         latencyMs: dist(sfLatDelta),
       },
       // `check*` is the later verification of the records; `execution*` is the step itself running. Processor use is measured for the checks only.
-      evidence: { checks: phase.evidenceMs.length, cpuMs: +phase.evidenceCpuMs.toFixed(2), latencyMs: dist(phase.evidenceMs), executionLatencyMs: dist(phase.evidenceProductionMs), executedSteps: phase.evidenceProductionMs.length },
-      settlement: { checks: phase.settlementMs.length, cpuMs: +phase.settlementCpuMs.toFixed(2), latencyMs: dist(phase.settlementMs), executionLatencyMs: dist(phase.settlementExecutionMs), executedSteps: phase.settlementExecutionMs.length },
+      evidence: { checks: phase.evidenceMs.length, cpuMs: +phase.evidenceCpuMs.toFixed(2), latencyMs: dist(phase.evidenceMs), executionLatencyMs: dist(phase.evidenceProductionMs), executionCpuMs: +phase.evidenceProductionCpuMs.toFixed(3), executedSteps: phase.evidenceProductionMs.length },
+      settlement: { checks: phase.settlementMs.length, cpuMs: +phase.settlementCpuMs.toFixed(2), latencyMs: dist(phase.settlementMs), executionLatencyMs: dist(phase.settlementExecutionMs), executionCpuMs: +phase.settlementExecutionCpuMs.toFixed(3), executedSteps: phase.settlementExecutionMs.length },
     },
     resources: {
       setup: diffResources(resSetupStart, resAfterSetup),

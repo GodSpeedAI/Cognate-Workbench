@@ -461,6 +461,8 @@ export async function main(argv: readonly string[]): Promise<number> {
     if (rest.length > 0) throw new Error(`doctor takes no arguments (got ${rest.join(" ")})`);
     return doctor();
   }
+  // Not for people: Workbench runs this on a model it was sent.
+  if (command === "model-world" && rest.length === 0) return (await import("./domain/worldRef.ts")).tellWorld();
   console.error(`cognate-workbench: unknown command "${command}"\n`);
   console.error(USAGE);
   return 2;

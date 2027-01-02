@@ -89,9 +89,12 @@ describe("TWIN-1: Workbench reads the model itself", () => {
     expect(await propose()).toMatchObject({ modelRead: false }); // and it is never said that it was read when it was not
   });
   test("another model, a model that does not hold, and a made-up digest are refused", async () => {
-    await expect(propose({ file: "organization.sea", text: `${text}\nEntity "One more"\n` })).rejects.toThrow("not made from the model");
+    await expect(propose({ file: "organization.sea", text: `${text}\nEntity "One more"\n` })).rejects.toThrow("another one than it names");
     await expect(propose({ file: "organization.sea", text: "Entity Entity {" })).rejects.toThrow("DomainForge does not accept");
-    await expect(propose({ file: "organization.sea", text }, { ...raw, world_ref: raw.world_ref.replace(/.{4}$/, "0000") })).rejects.toThrow("not made from the model");
+    await expect(propose({ file: "organization.sea", text }, { ...raw, world_ref: raw.world_ref.replace(/.{4}$/, "0000") })).rejects.toThrow("another one than it names");
+    // Brackets this deep end the process that reads them. It is not the one Workbench runs in.
+    const deep = `@namespace "x"\n@version "0.1.0"\n@owner "x"\nEntity "A"\nPolicy p as: ${"(".repeat(20_000)}1${")".repeat(20_000)} = 1\n`;
+    await expect(propose({ file: "organization.sea", text: deep })).rejects.toThrow(/could not read the model|does not accept/);
     for (const file of ["../organization.sea", "organization.txt"]) await expect(propose({ file, text })).rejects.toThrow("cannot be read here");
   });
 });

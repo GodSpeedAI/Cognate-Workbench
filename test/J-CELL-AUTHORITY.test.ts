@@ -192,6 +192,9 @@ liveSettlementTest("J-CELL-AUTHORITY: FED-2/FED-3/FED-6/FED-7 authorized orderin
     const permits = async () => Object.entries<Any>((await record(shop, shopCaseA)).permits), sends = async () => (await permits()).flatMap(([key, p]) => (p.held?.settlement && !key.includes("#") ? [p.held] : []));
     // One try can use several permissions, when it goes out again under a new yes. However many there were, each of them is settled.
     await when(async () => (await permits()).every(([, p]) => !p.held?.expected || p.held.settlement), "every permission settled");
+    // Settled by SEA-Forge, each with an entry of its own. One that was given up has none.
+    const all = (await permits()).flatMap(([, p]) => (p.held?.expected ? [p.held.settlement] : []));
+    expect(all.length).toBeGreaterThanOrEqual(2); expect(all.every((x: Any) => x.ledgerEntry)).toBe(true); expect(new Set(all.map((x: Any) => x.ledgerEntry)).size).toBe(all.length);
     await when(async () => (await sends()).length === 2, "settled here");
     expect((await sends()).map((h) => h.settlement.status)).toEqual(["rejected", "settled"]);
     const sent = (await sends())[1]!;

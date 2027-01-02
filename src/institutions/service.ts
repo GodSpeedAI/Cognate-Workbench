@@ -446,7 +446,7 @@ export class InstitutionsService {
     const plan = compilePlan(manifest, bindings);
     // Whoever sends the model along has its digest worked out here as well, instead of being taken at their word.
     const model = input.model as { file?: unknown; text?: unknown } | undefined;
-    if (model !== undefined) readsAs(manifest.world_ref, words(model?.file, "model.file", 110), typeof model.text === "string" ? model.text : "");
+    if (model !== undefined) await readsAs(manifest.world_ref, words(model?.file, "model.file", 110), typeof model.text === "string" ? model.text : "");
     if ((await this.registryCount(ctx.tenant)) >= MAX_INSTITUTIONS) throw new Error(`At most ${MAX_INSTITUTIONS} institutions can be kept`);
     const institutionId = `inst-${randomUUID()}`, manifestDigest = sha256(manifest);
     const record: Institution = {
