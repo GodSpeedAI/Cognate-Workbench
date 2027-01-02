@@ -15,7 +15,8 @@ import type { ModelMessage } from "@godspeedai/cognate-capabilities";
 import { EXPERT_CAPABILITY_ANCHORS } from "../../domain/index.ts";
 import { parseExpertBudget, type ExpertModelBudget } from "./economics.ts";
 import { decodeExpertCursor, encodeExpertCursor, EXPERT_PAGE_DEFAULT, pageExpertRows, selectConversationPage } from "./pagination.ts";
-import { EXPERT_AGENT, EXPERT_TOOLS, conflictsOf, isUnfinished, type Assignment, type Conversation, type Dispatch, type Expert, type ExpertExecution, type ExpertMemory, type ExpertMessage, type ExpertState, type ExpertTool, type Handoff, type Team, isAgentToAgentMessage } from "./types.ts";
+import { canonicalJson } from "../canonicalJson.ts";
+import { EXPERT_AGENT, EXPERT_TOOLS, NOT_TAKEN, conflictsOf, isUnfinished, type Assignment, type Conversation, type Dispatch, type Expert, type ExpertExecution, type ExpertMemory, type ExpertMessage, type ExpertState, type ExpertTool, type Handoff, type Team, isAgentToAgentMessage } from "./types.ts";
 import { ServiceError } from "@godspeedai/cognate-runtime-api";
 import { assertTeamInvariant, fingerprint, integer, json, mutateExperts, readExperts, readExpertsScope, readExpertRoot, restoreExperts, seedExperts, text, tools } from "./state.ts";
 import { stopAssignmentRun, stopAssignmentRuns } from "./stopRun.ts";
@@ -50,6 +51,17 @@ const MAX_OFFERED = 12_000;
 export interface Unsaid { readonly tell: string; readonly note: string; readonly readable: readonly Record<string, unknown>[] }
 /** How often it is asked. */
 const ASKED = 2;
+const asConflicts = (all: readonly Record<string, unknown>[]): Pick<Handoff, "conflict" | "conflicts"> => ({ ...(all[0] ? { conflict: all[0] } : {}), ...(all.length > 1 ? { conflicts: all.slice(1) } : {}) });
+/** What an Expert already wrote, once it was asked for more. */
+const keptOf = (a: Assignment): Handoff | undefined => a.unsaid?.handoff ?? (a.sentBack ? a.handoff ?? undefined : undefined);
+/** What it says now, with everything it wrote before. Nothing it wrote is replaced. */
+function joined(now: Handoff, before: Handoff): Handoff {
+  const both = (x: readonly string[] = [], y: readonly string[] = []) => [...new Set([...x, ...y])], conflicts = [...new Map([...conflictsOf(now), ...conflictsOf(before)].map((c) => [canonicalJson(c), c])).values()];
+  const { conflict: _c, conflicts: _m, ...rest } = now, unaffected = both(now.unaffected, before.unaffected), claims = both(now.claims, before.claims), proposal = now.proposal ?? before.proposal;
+  return { ...rest, output: before.output.includes(now.output) ? before.output : now.output.includes(before.output) ? now.output : `${now.output}\n\nBefore that it wrote:\n${before.output}`,
+    artifacts: both(now.artifacts, before.artifacts), evidence: both(now.evidence, before.evidence), uncertainties: both(now.uncertainties, before.uncertainties), failures: both(now.failures, before.failures), followUp: both(now.followUp, before.followUp),
+    ...(unaffected.length ? { unaffected } : {}), ...(claims.length ? { claims } : {}), ...(proposal ? { proposal } : {}), ...asConflicts(conflicts) };
+}
 function meets(input: Record<string, unknown>): Pick<Handoff, "conflict" | "conflicts"> {
   const more = Array.isArray(input.conflicts) ? input.conflicts : [];
   if (more.length > 5) throw new Error("conflicts has more than 5 entries");
@@ -609,8 +621,12 @@ export class ExpertsService {
       if(this.mayReturn){
         const all=(await this.state(ctx.tenant)).assignments,rootOf=(a: Assignment): Assignment=>{let at=a;for(let n=0;n<50 && at.parentId && all[at.parentId];n++)at=all[at.parentId]!;return at;};
         const root=rootOf(invoking).id,others=Object.values(all).filter(a=>a.id!==invoking.id && a.handoff && rootOf(a).id===root);
-        unsaid=await this.mayReturn(ctx.tenant,{root,checks:!!invoking.reviews || !!invoking.execution.checks,words:[String(input.output ?? ""),...listed(input.uncertainties),...listed(input.followUp),...listed(input.claims)],
-          settled:[...listed(input.unaffected),...others.flatMap(a=>[...(a.handoff!.unaffected ?? []),...conflictsOf(a.handoff).flatMap(c=>typeof c.with==="string" ? [c.with]:[])])],conflicts:conflictsOf(meets(input))});
+        // Together with what it wrote before it was asked: a shorter answer leaves nothing of that behind.
+        const kept=keptOf(invoking),now=meets(input);
+        unsaid=await this.mayReturn(ctx.tenant,{root,checks:!!invoking.reviews || !!invoking.execution.checks,
+          words:[String(input.output ?? ""),...listed(input.uncertainties),...listed(input.followUp),...listed(input.claims),...(kept ? [kept.output,...kept.uncertainties,...kept.followUp,...(kept.claims ?? [])]:[])],
+          settled:[...listed(input.unaffected),...(kept?.unaffected ?? []),...others.flatMap(a=>[...(a.handoff!.unaffected ?? []),...conflictsOf(a.handoff).flatMap(c=>typeof c.with==="string" ? [c.with]:[])])],
+          conflicts:[...conflictsOf(now),...conflictsOf(kept)]});
       }
     }
     let independentlyObserved=false;
@@ -855,16 +871,15 @@ export class ExpertsService {
             if(input.verdict!=="holds" && input.verdict!=="fails")throw new Error('You were asked to check work. Add verdict "holds" or "fails"');
             a.verdict=input.verdict;
           }
+          const kept=keptOf(a),whole=kept ? joined(h,kept):h;
+          if(unsaid){delete whole.conflict;delete whole.conflicts;Object.assign(whole,asConflicts(unsaid.readable));}
           // Twice it is asked to say it. Then the report is taken with what is open written into it: the work is not lost over it.
-          const open=unsaid ? {...h,uncertainties:[...h.uncertainties,unsaid.note]}:undefined;
-          if(open){delete open.conflict;delete open.conflicts;if(unsaid!.readable.length)open.conflict=unsaid!.readable[0]!;if(unsaid!.readable.length>1)open.conflicts=unsaid!.readable.slice(1);}
-          const tries=(a.sentBack ?? 0)+1;
-          // Words after a refused return are no better return.
-          if(tries<=ASKED && (open || (input.words===true && a.unsaid))){
-            a.sentBack=tries;a.unsaid={handoff:open && !(input.words===true && a.unsaid) ? open:a.unsaid!.handoff,...(a.verdict ? {verdict:a.verdict}:a.unsaid?.verdict ? {verdict:a.unsaid.verdict}:{})};delete a.verdict;
-            return {refused:unsaid?.tell ?? "Your report was not taken yet, and these words do not replace it"};
+          if(unsaid && (a.sentBack ?? 0)<ASKED){
+            a.sentBack=(a.sentBack ?? 0)+1;a.unsaid={handoff:whole,note:unsaid.note,...(a.verdict ? {verdict:a.verdict}:{})};delete a.verdict;
+            return {refused:`${NOT_TAKEN}. ${unsaid.tell}`};
           }
-          a.handoff=input.words===true && a.unsaid ? a.unsaid.handoff:open ?? h;a.unsaid=null;return {ok:true};
+          if(unsaid && !whole.uncertainties.includes(unsaid.note))whole.uncertainties=[...whole.uncertainties,unsaid.note];
+          a.handoff=whole;a.unsaid=null;return {ok:true};
         }
         case "team.message": {
           if (state.messages[id]) throw new Error("Message identity already exists");

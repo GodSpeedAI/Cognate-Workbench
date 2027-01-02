@@ -15,6 +15,7 @@ import type { Json } from "@godspeedai/cognate-events";
 import { InvocationFailedError, type AgentDefinition, type RunContext } from "@godspeedai/cognate-runtime-api";
 import type { ModelConfig } from "../components/providerRegistry.ts";
 import { MAX_TOOL_STEPS } from "../experts/definition.ts";
+import { NOT_TAKEN } from "../experts/types.ts";
 import { approvalDeniedToolResult, approvalGate } from "../domain/approvalGate.ts";
 import { allowedUnder, mayActUnder, refusedByAccess, sessionAccess } from "./accessGate.ts";
 import { withinTurn } from "../effectGate.ts";
@@ -975,10 +976,10 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
         // Words alone are a return as well, and are taken the same way.
         refusedWords: if (expertExecution && !handedOver && ofAnOrganization(expertExecution) && !expertExecution.checks && response.message.content?.trim()) {
           try {
-            await ctx.invoke("team.handoff", { disposition: "result", words: true, output: response.message.content, evidence: [`run:${ctx.runId}`], assignmentId: expertExecution.assignmentId, requestId: `expert:${step}:said` } as unknown as Json);
+            await ctx.invoke("team.handoff", { disposition: "result", output: response.message.content, evidence: [`run:${ctx.runId}`], assignmentId: expertExecution.assignmentId, requestId: `expert:${step}:said` } as unknown as Json);
           } catch (error) {
-            // What was sent back is kept as it is, so with no step left nothing is lost.
-            if (reminded < 2 && step + 1 < maxSteps) reminded++; else break refusedWords;
+            // What was sent back is kept, so with no step left nothing is lost. Any other error is no question: then the words are the end, as they stand.
+            if (String(error).includes(NOT_TAKEN) && reminded < 2 && step + 1 < maxSteps) reminded++; else break refusedWords;
             messages.push({ role: "user", content: `This is not taken yet. ${error instanceof Error ? error.message : String(error)}. Answer with expert_return.` });
             continue;
           }

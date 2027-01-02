@@ -74,6 +74,8 @@ export interface Handoff {
    *  grant nothing and start nothing. Only a case of an organization reads them (`src/institutions/changes.ts`). */
   proposal?: Record<string, unknown>; conflict?: Record<string, unknown>; /** More of them, where the work meets that of several teams. */ conflicts?: Record<string, unknown>[];
 }
+/** How a return that was sent back for this begins. Any other error is no question. */
+export const NOT_TAKEN = "Your report is kept and not taken yet";
 /** Everything a return says about its work and that of others. */
 export const conflictsOf = (h: Pick<Handoff, "conflict" | "conflicts"> | null | undefined): Record<string, unknown>[] => [...(h?.conflict ? [h.conflict] : []), ...(h?.conflicts ?? [])];
 /** The terminal outcome of one recursive child run, as the parent observed it. */
@@ -137,8 +139,8 @@ export interface Assignment {
   /** Stage 6: the id of the Assignment this one reviews; null for ordinary work (and for data saved before this field). */
   reviews: string | null;
   execution: ExpertExecution; runId: string | null; handoff: Handoff | null;
-  /** A return that was not taken yet, for something it left unsaid. Nothing but a better one replaces it: if none comes, it is the return, and says what is open. */
-  unsaid?: { handoff: Handoff; verdict?: "holds" | "fails" } | null; /** How often a return was sent back for that. */ sentBack?: number;
+  /** A return that was not taken yet, for something it left unsaid. What comes after it is added to it. If nothing comes, it is the return, with `note` for what is open. */
+  unsaid?: { handoff: Handoff; note: string; verdict?: "holds" | "fails" } | null; /** How often a return was sent back for that. */ sentBack?: number;
   /** The arrangement as it was when this objective was given, so that changing the Team does not change work under way. */
   arrangement?: { plan: Arrangement; words: string };
   /** What the person said would show it is done. These come first in `acceptance`, in the same order. */

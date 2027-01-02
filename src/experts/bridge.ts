@@ -133,7 +133,7 @@ export class ExpertCompletionBridge {
         // A report that was sent back is still the report: what the run ended with instead is not.
         if(kept?.verdict)current.verdict=kept.verdict;
         current.unsaid=null;
-        const finalHandoff=current.handoff ?? kept?.handoff ?? handoff;
+        const finalHandoff=current.handoff ?? (kept ? {...kept.handoff,uncertainties:[...kept.handoff.uncertainties,kept.note]}:handoff);
         finalHandoff.observedFailures=observedFailures;
         if(rlmChildren.length){
           finalHandoff.rlmChildren=rlmChildren;

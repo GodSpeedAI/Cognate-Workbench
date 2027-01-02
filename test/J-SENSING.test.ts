@@ -409,6 +409,11 @@ test("J-SENSING: a report that names what another team looks after is not taken 
       expect(left.handoff).toMatchObject({ disposition: "result", output: names, uncertainties: open });
       expect(left.handoff.conflict).toBeUndefined();
     }
+    // A shorter answer does not replace what it wrote, and the question is asked of both together.
+    const short = await run([{ output: names, uncertainties: ["How often"] }, { output: "Done." }, { output: "Done.", disposition: "abstained" }]);
+    expect(short.handoff.uncertainties).toContain("How often");
+    expect(short).toMatchObject({ refused: 2, handoff: { output: expect.stringContaining(names), uncertainties: open } });
+    expect((await run([{ output: names }, { output: "It does not.", unaffected: [db] }])).handoff).toMatchObject({ output: `It does not.\n\nBefore that it wrote:\n${names}`, uncertainties: [], unaffected: [db] });
     // Something else it found settles nothing about the duty it names, and what it did say is still taken up.
     const c = await start(app, "Gamma", shop("gamma"), held), dc = await give(app, c, { ...more, title: "Gamma duty", serves: { kind: "policy", name: "Keep it clean" }, watches: on("shop/c") });
     const evidence = [Object.keys((await l.institutions.standing.work("local")).open)[0] ?? (await go(app, "institution.read", { institutionId: a })).cases[0].caseId];
@@ -440,7 +445,7 @@ test("J-SENSING: an Expert that answers in words hands over the same way, and a 
     let n = 0;
     const run = async () => { const before = new Set(Object.keys((await app.state()).assignments)); await hear(app, `${++n}`, {}, { type: "a" }); await l.turn(); await w.idle(app); await l.turn(); return Object.values((await app.state()).assignments).filter((x) => !before.has(x.id) && x.handoff && !x.execution.tools.includes("team_delegate")).at(-1)!.handoff as Any; };
     w.says = () => ({ output: "Put right", unaffected: [db] });
-    expect(await run()).toMatchObject({ disposition: "result", output: "Put right", unaffected: [db] });
+    expect(await run()).toMatchObject({ disposition: "result", output: expect.stringMatching(/^Put right\n\nBefore that it wrote:\n/), uncertainties: [], unaffected: [db] });
     expect(asked.some((x) => x.includes("This is not taken yet") && x.includes("Beta duty, of Beta"))).toBe(true);
     closing = true;
     expect(await run()).toMatchObject({ disposition: "result", output: "Put right", unaffected: [db] });
@@ -449,13 +454,14 @@ test("J-SENSING: an Expert that answers in words hands over the same way, and a 
 }, T);
 
 test("J-SENSING: a report that was sent back is not replaced by what the Expert says instead, and a coordinator's words are read as well", async () => {
-  let db = "", how: "expert" | "coordinator" = "expert"; const lead = scripted();
+  let db = "", how: "expert" | "long" | "coordinator" = "expert"; const lead = scripted();
   const w = crew(() => ({})), say = (text: string) => ({ message: { role: "assistant", content: text }, toolCalls: [], finishReason: "stop" }) as unknown as Awaited<ReturnType<typeof w.responder>>;
   await withExpertApp(async (route, request) => {
     const names = (request.tools ?? []).map((t) => t.name), leads = names.includes("team_delegate"), last = String(request.messages.at(-1)!.content);
     if (!names.includes("expert_return")) return w.responder(route, request);
     if (how === "expert" && !leads && last.includes("Invocation of team.handoff failed")) return say("I could not file that.");
     if (how === "expert" && !leads && last.includes("This is not taken yet")) return say("Sorry.");
+    if (how === "long" && !leads) return say(last.includes("This is not taken yet") ? "Sorry, shortened." : "x".repeat(21_000));
     if (!leads) return w.responder(route, request);
     const reply = await lead.responder(route, request);
     return how === "coordinator" && !reply.toolCalls.length ? say(`This changes what ${db} counts on`) : reply;
@@ -469,8 +475,11 @@ test("J-SENSING: a report that was sent back is not replaced by what the Expert 
     const open = [expect.stringContaining("does not say whether its work meets theirs")];
     w.says = () => ({ output: `The real report about ${db}` });
     const first = (await run()).find((x) => !x.execution.tools.includes("team_delegate"))!;
-    expect(first.handoff).toMatchObject({ output: `The real report about ${db}`, uncertainties: open });
+    expect(first.handoff).toMatchObject({ output: expect.stringContaining(`The real report about ${db}`), uncertainties: open });
     expect(first.unsaid ?? null).toBeNull();
+    // Words that are refused for another reason are the end, as they stand.
+    how = "long";
+    expect((await run()).find((x) => !x.execution.tools.includes("team_delegate"))!.handoff!.output).toBe("x".repeat(21_000));
     how = "coordinator"; w.says = () => ({ output: "Looked." });
     const second = (await run()).find((x) => x.execution.tools.includes("team_delegate"))!;
     expect(second.handoff).toMatchObject({ output: `This changes what ${db} counts on`, uncertainties: open });
