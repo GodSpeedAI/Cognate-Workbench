@@ -78,7 +78,7 @@ test("J-MANDATE: MAND-3 model-capable team makes zero model calls over a measure
     // Matching event wakes the SAME model-capable team and invokes the model.
     await hear(app, "wake-1", { shelf: "A", stock: 0 });
     await l.turn();
-    await waitForState(app, (s) => Object.values(s.assignments).some((a) => !a.parentId && !!a.handoff), "model-capable team wakes and finishes", 30_000);
+    await waitForState(app, (s) => Object.values(s.assignments).some((a) => !a.parentId && !!a.handoff && !["queued", "running", "waiting"].includes(a.status)), "model-capable team wakes and finishes", 30_000);
     await l.turn();
     expect(app.providerCalls.length - callsAtStart).toBeGreaterThan(0);
     expect((await go(app, "institution.read", { institutionId: id })).cases).toHaveLength(1);
@@ -140,7 +140,7 @@ test("J-MANDATE: Experts do the work and another Expert checks it, without a per
     const inst = await start(app, "Plant", { ...plant, policies: [...plant.policies, { name: "Keep the shelves full" }] }, plantBindings), l = loop(app);
     const id = await give(app, inst, { facts: { lot: "L1", risk: "low" }, startNow: true });
     await l.turn();
-    await waitForState(app, (s) => Object.values(s.assignments).some((a) => !a.parentId && !!a.handoff), "the stage", 30_000);
+    await waitForState(app, (s) => Object.values(s.assignments).some((a) => !a.parentId && !!a.handoff && !["queued", "running", "waiting"].includes(a.status)), "the stage", 30_000);
     await l.turn();
     const [item] = await items(app);
     expect(item).toMatchObject({ kind: "step", step: "approve", recommend: { choice: "done" } });

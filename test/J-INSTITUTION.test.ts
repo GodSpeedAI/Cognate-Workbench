@@ -61,7 +61,7 @@ test("J-INSTITUTION: propose makes nothing; a case goes through program, Team, p
     for (const id of active.expertIds.slice(1)) expect(state.experts[id]!.definition.tools).toEqual([]);
 
     const { caseId } = await go(app, "institution.open_case", { institutionId, facts: { lot: "L1", risk: "low" }, text: "Check lot L1", doneWhen: "A value was measured" });
-    await waitForState(app, (s) => Object.values(s.assignments).some((a) => !a.parentId && !!a.handoff), "the first stage", 30_000);
+    await waitForState(app, (s) => Object.values(s.assignments).some((a) => !a.parentId && !!a.handoff && !["queued", "running", "waiting"].includes(a.status)), "the first stage", 30_000);
     await app.restart();
     const moved = await moveOn(app, institutionId, caseId);
     expect([moved.status, moved.reason]).toEqual(["waiting", "Waiting for you: Mara to do approve"]);
@@ -196,7 +196,7 @@ test("J-INSTITUTION: the version a person is shown is the one their answer is ch
     await go(app, "institution.activate", { institutionId: inst, expectedDigest: proposed.digest });
     await go(app, "institution.open_case", { institutionId: inst, facts: { lot: "L1" }, text: "Lot L1" });
     const read = async () => (await go(app, "institution.read", { institutionId: inst })).cases[0], at = (c: Any, id: string) => c.steps.find((s: Any) => s.interaction === id);
-    await waitForState(app, (s) => Object.values(s.assignments).some((a) => !a.parentId && !!a.handoff), "the inspection", 30_000);
+    await waitForState(app, (s) => Object.values(s.assignments).some((a) => !a.parentId && !!a.handoff && !["queued", "running", "waiting"].includes(a.status)), "the inspection", 30_000);
     // The inspection is over, and nobody has moved the case since: it is shown, and not yet kept.
     const c = await read();
     expect([at(c, "inspect").status, at(c, "sign").status]).toEqual(["done", "waiting"]);
