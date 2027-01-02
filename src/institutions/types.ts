@@ -66,6 +66,8 @@ export interface CaseStep {
   asked?: true;
   /** Who did the work inside another team, so that nobody settles here what they did there. */
   workers?: readonly string[];
+  /** Everyone who had a hand in it, kept when the case went to other holders. From then on this counts, not who holds the role. */
+  did?: readonly string[];
   /** What the Expert that did it wants looked at. Read once, by its name, and never acted on as it stands. */
   offer?: { readonly proposal?: Record<string, unknown>; readonly conflict?: Record<string, unknown> };
   /** The time agreed for it had run out, and that was told once. */
