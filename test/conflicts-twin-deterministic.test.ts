@@ -7,37 +7,18 @@
 import { describe, expect, test } from "bun:test";
 import {
   assertCannotPromoteStanding,
-  evaluateInferredConflict,
-  evaluateTwinRelationClash,
+  type Conflict,
   MAX_TALK,
   stepBoundedNegotiation,
 } from "../src/institutions/conflicts.ts";
-import { evaluateResourceContention, type Terms } from "../src/institutions/mandates.ts";
 import { canAgentReadOrganizationOverview, deriveTeamObservedFacts } from "../src/institutions/overview.ts";
 import type { Institution, InstitutionCase, Manifest } from "../src/institutions/types.ts";
-import { everyClass } from "./conflict-classes.ts";
+import { caseThread } from "../src/institutions/store.ts";
+import { everyClass, listens, meets, shop } from "./conflict-classes.ts";
+import type { ExpertTestApp } from "./expert-helpers.ts";
+import { holds, step } from "./institution-fixtures.ts";
+import { give, go, machineHeld, start } from "./standing-helpers.ts";
 import { inMemoryApp } from "./in-memory-institutions.ts";
-
-const baseTerms = (overrides: Partial<Terms> = {}): Terms => ({
-  title: "Duty A",
-  direction: "Carry out the work",
-  serves: { kind: "policy", name: "policy-a" },
-  owner: "Lead",
-  watches: [{ kind: "event", source: "ops", type: "tick", when: null }],
-  doneWhen: ["done"],
-  facts: {},
-  workspaceId: "ws-1",
-  startNow: false,
-  limits: { open: 2, perDay: 10, tokens: 50_000, payment: 0 },
-  failuresBeforePause: 3,
-  claims: [],
-  priority: 1,
-  expiresAt: "2027-06-01T00:00:00Z",
-  intervene: "",
-  endWhen: "",
-  evidence: "",
-  ...overrides,
-});
 
 const baseManifest = (overrides: Partial<Manifest> = {}): Manifest => ({
   schema_version: "domainforge-institution/v1",
@@ -59,189 +40,82 @@ test("CONF-3: each of the fourteen classes has a detecting case and a near case,
   await everyClass(inMemoryApp());
 });
 
+/** A team of programs with a person to answer for it, and a duty that hears of events of its own type. */
+const team = (app: ExpertTestApp, name: string, more: Partial<Manifest> = {}, lead = holds("Manager", "person", "Mara", "", "operator")) =>
+  start(app, name, shop(name.toLowerCase(), { policies: [{ name: `Purpose of ${name}` }], ...more }), [...machineHeld.filter((b) => b.role !== "Manager"), lead]);
+const duty = (name: string, more: Record<string, unknown> = {}) => ({ title: `Duty of ${name}`, serves: { kind: "policy", name: `Purpose of ${name}` }, watches: listens(name.toLowerCase()), ...more });
+
 describe("CONF-1 deterministic: competing resource claims raise one matter identifying the exact decider", () => {
-  test("fixed claims exceeding capacity produce exactly one resource matter with shared parent decider", () => {
-    const out = evaluateResourceContention({
-      resource: "gpu_slot",
-      capacity: 1,
-      claimants: [
-        {
-          dutyId: "mandate-alpha",
-          title: "Alpha Training",
-          institution: "Team Alpha",
-          amount: 1,
-          ownerHolder: "Alice",
-          ownerRole: "AlphaLead",
-          parentDecider: { institution: "Operations Board", role: "Director", holder: "Elena" },
-        },
-        {
-          dutyId: "mandate-beta",
-          title: "Beta Inference",
-          institution: "Team Beta",
-          amount: 1,
-          ownerHolder: "Bob",
-          ownerRole: "BetaLead",
-          parentDecider: { institution: "Operations Board", role: "Director", holder: "Elena" },
-        },
-      ],
-    });
-    expect(out.matters).toHaveLength(1);
-    expect(out.matters[0]).toEqual({
-      kind: "resource",
-      resource: "gpu_slot",
-      totalClaimed: 2,
-      capacity: 1,
-      contenders: ["mandate-alpha", "mandate-beta"],
-      decider: { institution: "Operations Board", role: "Director", holder: "Elena" },
-    });
+  const claims = (amount: number) => ({ claims: [{ resource: "gpu", amount }] });
+  test("claims that do not fit are one clash, which the person who answers for both teams decides; claims that fit are none", async () => {
+    const app = inMemoryApp(), A = await team(app, "Alpha"), B = await team(app, "Beta");
+    await go(app, "resource.set", { resource: "gpu", amount: 4, why: "Four" });
+    await give(app, A, duty("Alpha", claims(3)));
+    expect(await meets(app, B, duty("Beta", claims(1)))).toEqual([]);
+    const found = await meets(app, B, duty("Beta", claims(2)));
+    expect(found.map((c) => [c.class, c.subject, c.decidedBy.holder])).toEqual([["competing-resource", "gpu", "Mara"]]);
   });
-
-  test("falls back to shared owner when no parent institution exists, and stays silent within capacity", () => {
-    const shared = evaluateResourceContention({
-      resource: "build_runner",
-      capacity: 2,
-      claimants: [
-        { dutyId: "m-1", title: "D1", institution: "Platform", amount: 2, ownerHolder: "Maya", ownerRole: "Owner" },
-        { dutyId: "m-2", title: "D2", institution: "Release", amount: 1, ownerHolder: "Maya", ownerRole: "Owner" },
-      ],
-    });
-    expect(shared.matters).toHaveLength(1);
-    expect(shared.matters[0]!.decider).toEqual({ institution: "Platform", role: "Owner", holder: "Maya" });
-
-    const fits = evaluateResourceContention({
-      resource: "build_runner",
-      capacity: 3,
-      claimants: [
-        { dutyId: "m-1", title: "D1", institution: "Platform", amount: 2, ownerHolder: "Maya", ownerRole: "Owner" },
-        { dutyId: "m-2", title: "D2", institution: "Release", amount: 1, ownerHolder: "Maya", ownerRole: "Owner" },
-      ],
-    });
-    expect(fits.matters).toHaveLength(0);
+  test("with different people it goes to whoever holds the team above both, and to nobody in particular without one", async () => {
+    const meet = async (above: boolean) => {
+      const app = inMemoryApp(), A = await team(app, "Alpha", {}, holds("Manager", "person", "Alice")), B = await team(app, "Beta", {}, holds("Manager", "person", "Bob"));
+      await go(app, "resource.set", { resource: "gpu", amount: 4, why: "Four" });
+      if (above) await start(app, "Board", { ...shop("board"), interactions: [step("one", "First"), step("two", "Second", { after: ["one"] }), step("settle", "Director", { kind: "settlement", after: ["two"] })], roles: [{ name: "First" }, { name: "Second" }, { name: "Director" }] },
+        [holds("First", "institution", A), holds("Second", "institution", B), holds("Director", "person", "Elena")]);
+      await give(app, A, duty("Alpha", claims(3)));
+      return (await meets(app, B, duty("Beta", claims(2)))).map((c) => [c.class, c.decidedBy]);
+    };
+    const [[kind, decider]] = (await meet(true)) as [[string, Record<string, unknown>]];
+    expect([kind, decider.institution, decider.role, decider.holder]).toEqual(["competing-resource", "Board", "Director", "Elena"]);
+    expect(JSON.stringify(await meet(false))).not.toContain("Board");
   });
 });
 
-describe("CONF-2 deterministic: twin relations link independent teams with incompatible effects and withdraw cleanly", () => {
-  test("detects clash across two independent teams with zero shared resources via twin relation, and withdraws when relation or effect is removed", () => {
-    const manifestWithRelation = baseManifest({
-      relations: [{ from: "batch_size", to: "queue_latency", kind: "increases" }],
-    });
-    const manifestWithoutRelation = baseManifest({ relations: [] });
-
-    const teamA = {
-      dutyId: "mandate-throughput",
-      title: "Maximize Throughput",
-      institutionId: "inst-throughput",
-      institutionTitle: "Throughput Team",
-      terms: baseTerms({
-        title: "Maximize Throughput",
-        serves: { kind: "policy", name: "policy-a" },
-        claims: [],
-        effects: [{ subject: "batch_size", change: "raise" }],
-      }),
-      manifest: manifestWithRelation,
+describe("CONF-2 deterministic: what one team says about the world links it to another, and the clash ends with its cause", () => {
+  test("no shared resource: the relation alone makes the clash; without it, or once the duty is over, there is none", async () => {
+    const meet = async (relations: Manifest["relations"]) => {
+      const app = inMemoryApp(), A = await team(app, "Throughput", { relations }), B = await team(app, "Sla"), id = await give(app, A, duty("Throughput", { effects: [{ subject: "batch", change: "raise" }] }));
+      return { app, B, id, found: await meets(app, B, duty("Sla", { effects: [{ subject: "latency", change: "lower" }] })) };
     };
-    const teamB = {
-      dutyId: "mandate-sla",
-      title: "Protect SLA",
-      institutionId: "inst-sla",
-      institutionTitle: "SLA Team",
-      terms: baseTerms({
-        title: "Protect SLA",
-        serves: { kind: "policy", name: "policy-b" },
-        claims: [],
-        effects: [{ subject: "queue_latency", change: "lower" }],
-      }),
-      manifest: manifestWithoutRelation,
-    };
-
-    // 1. Teams have independent purposes, zero shared resources, and incompatible effects linked by twin relation.
-    expect(teamA.terms.serves.name).not.toBe(teamB.terms.serves.name);
-    expect(teamA.terms.claims).toEqual([]);
-    expect(teamB.terms.claims).toEqual([]);
-
-    const found = evaluateTwinRelationClash(teamA, teamB);
-    expect(found).toHaveLength(1);
-    expect(found[0]!.class).toBe("downstream-effect");
-    expect(found[0]!.via).toEqual(["batch_size", "queue_latency"]);
-    expect(found[0]!.because).toContain("batch_size leads to queue_latency");
-    expect(found[0]!.evidence).toEqual(expect.arrayContaining(["mandate-throughput", "mandate-sla", "relation:batch_size->queue_latency"]));
-
-    // 2. Removing the relation withdraws the finding.
-    const afterRelationRemoved = evaluateTwinRelationClash({ ...teamA, manifest: manifestWithoutRelation }, teamB);
-    expect(afterRelationRemoved).toHaveLength(0);
-
-    // 3. Restoring the relation and removing the incompatible effect also withdraws the finding.
-    const afterEffectRemoved = evaluateTwinRelationClash(
-      { ...teamA, terms: baseTerms({ ...teamA.terms, effects: [] }) },
-      teamB,
-    );
-    expect(afterEffectRemoved).toHaveLength(0);
+    const linked = await meet([{ from: "batch", to: "latency" }]);
+    expect(linked.found.map((c) => c.class)).toEqual(["downstream-effect"]);
+    expect(linked.found[0]!.because).toContain("batch leads to latency");
+    expect((await meet([])).found).toEqual([]);
+    await go(linked.app, "mandate.manage", { mandateId: linked.id, action: "end", reason: "Not needed now" });
+    expect(await meets(linked.app, linked.B, duty("Sla", { effects: [{ subject: "latency", change: "lower" }] }))).toEqual([]);
   });
 });
 
-describe("CONF-4 deterministic: inferred conflicts validate evidence & certainty, stay passive, and respect observed collisions", () => {
-  const knownCases = new Set(["case-101", "case-102"]);
-  const between = [
-    { kind: "duty" as const, id: "m-1", title: "Team A Duty", institution: "Team A" },
-    { kind: "duty" as const, id: "m-2", title: "Team B Duty", institution: "Team B" },
-  ];
-
-  test("rejects missing/unknown evidence and out-of-range certainty", () => {
-    expect(evaluateInferredConflict({
-      class: "incompatible-state", subject: "cache", because: "Suspected race", certainty: 0.7,
-      evidence: ["case-nonexistent"], knownCaseIds: knownCases, between, nowIso: "2026-12-28T00:00:00Z",
-    })).toEqual({ ok: false, error: "It names no case on record" });
-
-    expect(evaluateInferredConflict({
-      class: "incompatible-state", subject: "cache", because: "Suspected race", certainty: 1.5,
-      evidence: ["case-101"], knownCaseIds: knownCases, between, nowIso: "2026-12-28T00:00:00Z",
-    })).toEqual({ ok: false, error: "Say how sure you are, from 0 to 1" });
+describe("CONF-4 deterministic: what an Expert suspects needs evidence, stays a question, and never changes what was seen", () => {
+  const between = async () => {
+    const app = inMemoryApp(), A = await team(app, "Alpha"), B = await team(app, "Beta"), a = await give(app, A, duty("Alpha", { priority: 9 })), b = await give(app, B, duty("Beta", { priority: 1 }));
+    const { institutions } = app.memory, { caseId } = await go(app, "institution.open_case", { institutionId: A, text: "Look", facts: { shelf: "A", stock: 1 } });
+    const record = (await institutions.institution("local", A)).record, c = { ...(await institutions.read<InstitutionCase>("local", caseThread(caseId))).record!, origin: { kind: "mandate", id: a, chain: [] } } as unknown as InstitutionCase;
+    const hear = (more: Record<string, unknown>) => institutions.standing.conflicts.heard("local", { class: "incompatible-state", subject: "cache", because: "Suspected stale write", certainty: 0.65, evidence: [caseId], with: b, ...more }, { record, c, step: "look", holder: "Scout" });
+    // As it is on record, and not as some page shows it.
+    const all = async (): Promise<Conflict[]> => [...app.memory.threads.values()].flatMap((t) => [t.state, ...Object.values(t.state)]).filter((v): v is Conflict => !!v && typeof v === "object" && "class" in v && "between" in v && "standing" in v);
+    return { app, a, b, hear, all };
+  };
+  test("without a case on record, or with no honest certainty, it is refused and nothing is kept", async () => {
+    const w = await between();
+    await expect(w.hear({ evidence: ["case-nowhere"] })).rejects.toThrow("It names no case on record");
+    for (const certainty of [1.5, -0.1, "sure", undefined]) await expect(w.hear({ certainty })).rejects.toThrow("Say how sure you are, from 0 to 1");
+    expect(await w.all()).toEqual([]);
   });
-
-  test("stays strictly passive despite differing priorities, repeated reports, or yielding", () => {
-    const first = evaluateInferredConflict({
-      class: "incompatible-state", subject: "cache", because: "Suspected stale write", certainty: 0.65,
-      evidence: ["case-101"], knownCaseIds: knownCases, between, priorities: [10, 1], position: "insist",
-      nowIso: "2026-12-28T00:01:00Z",
-    });
-    expect(first.ok).toBe(true);
-    if (!first.ok) return;
-    expect(first.standing).toBe("inferred");
-    expect(first.status).toBe("open");
-    expect(first.certainty).toBe(0.65);
-    expect(first.evidence).toEqual(["case-101"]);
-    expect(first.holds).toBeUndefined();
-    expect(first.ordered).toBe(false);
-
-    // Yielding still never auto-settles or orders mandates without a person.
-    const yielded = evaluateInferredConflict({
-      class: "incompatible-state", subject: "cache", because: "We yield to Team A", certainty: 0.8,
-      evidence: ["case-102"], knownCaseIds: knownCases, between, priorities: [10, 1], position: "yield",
-      existing: { standing: "inferred", status: "open", talk: first.talk, negotiation: first.negotiation },
-      nowIso: "2026-12-28T00:02:00Z",
-    });
-    expect(yielded.ok).toBe(true);
-    if (!yielded.ok) return;
-    expect(yielded.standing).toBe("inferred");
-    expect(yielded.status).toBe("open");
-    expect(yielded.holds).toBeUndefined();
-    expect(yielded.ordered).toBe(false);
-    expect(yielded.talk).toHaveLength(2);
+  test("different priorities, a second report and giving way change nothing: it stays open and suspected, and nobody is held", async () => {
+    const w = await between();
+    await w.hear({ position: "insist" }); await w.hear({ because: "We give way", certainty: 0.8, position: "yield" });
+    const all = await w.all();
+    expect(all.map((c) => [c.standing, c.status, c.certainty, c.holds])).toEqual([["inferred", "open", 0.65, undefined]]);
+    for (const id of [w.a, w.b]) expect(JSON.stringify((await go(w.app, "mandate.list", {})).mandates.find((m: { mandateId: string }) => m.mandateId === id).against ?? {})).toBe("{}");
   });
-
-  test("colliding with an existing observed conflict preserves the observed conflict and never downgrades or overwrites it", () => {
-    const collided = evaluateInferredConflict({
-      class: "competing-resource", subject: "gpu_slot", because: "Suspected clash", certainty: 0.5,
-      evidence: ["case-101"], knownCaseIds: knownCases, between,
-      existing: { standing: "observed", status: "open", holds: ["m-2", "m-1"], talk: [] },
-      nowIso: "2026-12-28T00:03:00Z",
-    });
-    expect(collided.ok).toBe(true);
-    if (!collided.ok) return;
-    expect(collided.standing).toBe("observed");
-    expect(collided.holds).toEqual(["m-2", "m-1"]);
-    expect(collided.collisionPreservedObserved).toBe(true);
-    expect(collided.talk).toHaveLength(0);
+  test("a suspicion about a clash that was seen leaves it as it was seen", async () => {
+    const w = await between(), f = { class: "incompatible-state" as const, subject: "cache", because: "Seen on record", evidence: ["obs-1"], newer: w.b, between: [{ kind: "duty" as const, id: w.a, title: "Duty of Alpha", institution: "Alpha" }, { kind: "duty" as const, id: w.b, title: "Duty of Beta", institution: "Beta" }] };
+    await w.app.memory.institutions.standing.conflicts.raise("local", f);
+    const before = (await w.all()).find((c) => c.subject === "cache")!;
+    await w.hear({ position: "yield" });
+    const after = (await w.all()).filter((c) => c.subject === "cache");
+    expect(before.standing).toBe("observed");
+    expect(after.map((c) => [c.id, c.standing, c.status, c.because, c.holds, c.certainty])).toEqual([[before.id, "observed", before.status, "Seen on record", before.holds, undefined]]);
   });
 });
 

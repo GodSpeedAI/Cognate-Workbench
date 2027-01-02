@@ -802,7 +802,7 @@ export class StandingWork {
   async observe(input: Input, ctx: HandlerContext) {
     const source = name(input.source, "source"), type = name(input.type, "type"), eventId = words(input.eventId, "eventId", 200);
     if (source.startsWith("institution:")) throw new Error("How a case ended is reported by Workbench itself");
-    const s: Signal = { key: hash({ source, eventId }), source, type, facts: readFacts(input.facts), chain: [], at: this.iso() };
+    const s: Signal = { key: signalDedupKey(source, eventId), source, type, facts: readFacts(input.facts), chain: [], at: this.iso() };
     await this.settle(ctx.tenant, true);
     // While the lists may be wrong nobody can say that no one listens.
     if (!this.#agreed.has(ctx.tenant)) throw new Error("Workbench is still putting its records right. This one was not taken; send it again later");
@@ -821,7 +821,7 @@ export class StandingWork {
    * the way of any event, so whoever listens for it opens one case, once. Says whether anybody took it up.
    */
   async sense(tenant: string, institution: Institution, type: "commitment.missed" | "check.failed" | "authority.expired" | "resource.exhausted" | "failure.recurring" | "team.changed" | "team.retired", what: unknown, facts: Facts, chain: readonly string[] = []): Promise<boolean> {
-    const s: Signal = { key: hash({ sensed: type, what }), source: `institution:${institution.institutionId}`, type, facts: { ...facts, organization: institution.title.slice(0, 200) }, chain, at: this.iso() };
+    const s: Signal = { key: senseEventKey(type, what), source: `institution:${institution.institutionId}`, type, facts: { ...facts, organization: institution.title.slice(0, 200) }, chain, at: this.iso() };
     const listening = await this.listed(tenant, `${s.source}\n${type}`);
     await this.signal(tenant, s);
     // Taken up only where somebody at work waits for just this. Otherwise a person still has to hear of it.
@@ -1499,7 +1499,7 @@ const few = (facts: Facts): Facts => Object.fromEntries(Object.entries(facts).sl
 export const paymentOf = (facts: Facts): number => { const n = Number(Object.hasOwn(facts, "payment") ? facts.payment : 0); return Number.isFinite(n) && n > 0 ? n : 0; };
 /** When each step that is under way has to be back, where the approved model gives it so many minutes. */
 const deadlines = (i: Institution, c: InstitutionCase): { step: string; at: string }[] => i.manifest.interactions.flatMap((x) => { const s = c.steps[x.id], from = s?.from ?? s?.startedAt; return x.within_minutes && from && (s!.status === "working" || s!.status === "waiting") ? [{ step: x.id, at: new Date(Date.parse(from) + x.within_minutes * 60_000).toISOString() }] : []; });
-const watchOf = (m: Mandate, s: Signal) => m.terms.watches.find((w) => w.kind === "event" && w.source === s.source && w.type === s.type && (w.when === null || compare(parseCondition(w.when)!, s.facts) === true));
+const watchOf = (m: Mandate, s: Signal) => matchEventWatch(m.terms.watches, s);
 /** Pure deterministic event watch matcher (NERV-1). */
 export function matchEventWatch(
   watches: readonly Watch[],
@@ -1516,32 +1516,6 @@ export const senseEventKey = (
   type: "commitment.missed" | "check.failed" | "authority.expired" | "resource.exhausted" | "failure.recurring" | "team.changed" | "team.retired",
   what: unknown,
 ): string => hash({ sensed: type, what });
-/** Pure deterministic evaluation of the three non-numeric sensing rules + deduplication (NERV-3). */
-export function evaluateNonNumericSensing(input: {
-  readonly nowIso: string;
-  readonly heardKeys: ReadonlySet<string>;
-  readonly commitment?: { readonly caseId: string; readonly step: string; readonly startedAt: string; readonly withinMinutes: number; readonly status: "working" | "waiting" | "done" };
-  readonly authority?: { readonly mandateId: string; readonly expiresAt: string; readonly status: Mandate["status"] };
-  readonly resource?: { readonly mandateId: string; readonly resource: string; readonly used: number; readonly allowed: number };
-}): readonly { readonly type: "commitment.missed" | "authority.expired" | "resource.exhausted"; readonly key: string; readonly duplicate: boolean; readonly facts: Facts }[] {
-  const found: { readonly type: "commitment.missed" | "authority.expired" | "resource.exhausted"; readonly key: string; readonly duplicate: boolean; readonly facts: Facts }[] = [];
-  if (input.commitment && (input.commitment.status === "working" || input.commitment.status === "waiting")) {
-    const deadlineMs = Date.parse(input.commitment.startedAt) + input.commitment.withinMinutes * 60_000;
-    if (Date.parse(input.nowIso) >= deadlineMs) {
-      const key = senseEventKey("commitment.missed", { case: input.commitment.caseId, step: input.commitment.step, startedAt: input.commitment.startedAt });
-      found.push({ type: "commitment.missed", key, duplicate: input.heardKeys.has(key), facts: { case: input.commitment.caseId, step: input.commitment.step } });
-    }
-  }
-  if (input.authority && input.authority.status === "active" && input.authority.expiresAt <= input.nowIso) {
-    const key = senseEventKey("authority.expired", { duty: input.authority.mandateId, expiresAt: input.authority.expiresAt });
-    found.push({ type: "authority.expired", key, duplicate: input.heardKeys.has(key), facts: { duty: input.authority.mandateId } });
-  }
-  if (input.resource && input.resource.used >= input.resource.allowed) {
-    const key = senseEventKey("resource.exhausted", { duty: input.resource.mandateId, resource: input.resource.resource, allowed: input.resource.allowed });
-    found.push({ type: "resource.exhausted", key, duplicate: input.heardKeys.has(key), facts: { duty: input.resource.mandateId, resource: input.resource.resource } });
-  }
-  return found;
-}
 /** By size as well as by number: what waits is kept in one record, and a record can only be so large. */
 const full = (m: Mandate): boolean => m.pending.length >= MAX_WAITING || canonicalJson(m.pending).length >= MAX_WAITING_CHARS;
 const timeless = ({ late: _l, overdue: _o, ...entry }: OpenCase): OpenCase => entry;
@@ -1549,37 +1523,6 @@ const entryOf = (c: InstitutionCase): OpenCase => ({ status: c.status, moving: f
 const entryBase = (c: InstitutionCase) => ({ institutionId: c.institutionId, by: c.openedBy, ...(c.origin?.kind === "mandate" ? { mandateId: c.origin.id } : {}), ...(c.origin?.kind === "cell" ? { cell: c.origin.id, ...(c.origin.permission ? { permission: c.origin.permission } : {}), ...(c.origin.step ? { requestId: c.origin.step } : {}) } : {}), ...(c.origin?.kind === "institution" ? { parent: c.origin.id } : {}), ...(c.claims ? { claims: c.claims } : {}) });
 const shardOf = (id: string): number => parseInt(hash(id).slice(0, 8), 16) % DUTY_SHARDS;
 const purposeOf = (i: Institution, t: Terms): string => `serves\n${i.manifest.namespace}\n${t.serves.kind}\n${t.serves.name}`;
-/**
- * Pure deterministic resource-contention evaluator (CONF-1).
- * Given fixed claims, resource capacity, and authority records, produces at most one resource
- * matter naming the exact decision holder from the approved hierarchy/owners.
- */
-export function evaluateResourceContention(input: {
-  readonly resource: string;
-  readonly capacity: number;
-  readonly claimants: readonly { readonly dutyId: string; readonly title: string; readonly institution: string; readonly amount: number; readonly ownerHolder: string; readonly ownerRole: string; readonly parentDecider?: Decider }[];
-}): { readonly matters: readonly { readonly kind: "resource"; readonly resource: string; readonly totalClaimed: number; readonly capacity: number; readonly contenders: readonly string[]; readonly decider: Decider }[] } {
-  const totalClaimed = input.claimants.reduce((sum, c) => sum + c.amount, 0);
-  if (input.claimants.length < 2 || totalClaimed <= input.capacity) return { matters: [] };
-  const sharedParent = input.claimants[0]?.parentDecider && input.claimants.every((c) => c.parentDecider?.institution === input.claimants[0]!.parentDecider!.institution && c.parentDecider?.holder === input.claimants[0]!.parentDecider!.holder)
-    ? input.claimants[0]!.parentDecider
-    : undefined;
-  const sharedOwner = input.claimants.every((c) => c.ownerHolder && c.ownerHolder === input.claimants[0]!.ownerHolder)
-    ? { institution: input.claimants[0]!.institution, role: input.claimants[0]!.ownerRole, holder: input.claimants[0]!.ownerHolder }
-    : undefined;
-  const decider: Decider = sharedParent ?? sharedOwner ?? { institution: "No team above both", role: "", holder: "" };
-  return {
-    matters: [{
-      kind: "resource",
-      resource: input.resource,
-      totalClaimed,
-      capacity: input.capacity,
-      contenders: input.claimants.map((c) => c.dutyId),
-      decider,
-    }],
-  };
-}
-
 /** What is in use now. A case that stopped gives back what it held. */
 export function heldOf(work: Pick<Work, "open">): Map<string, number> {
   const held = new Map<string, number>();
