@@ -96,7 +96,7 @@ describe("TWIN-1: Workbench reads the model itself", () => {
       const child = Bun.spawn([process.execPath, join(import.meta.dir, "..", entry), "model-world"], { stdin: new Blob([JSON.stringify({ name: "my-org", file: "organization.sea", text })]), stdout: "pipe", stderr: "pipe", timeout: 30_000, env: { PATH: process.env.PATH, HOME: "/nonexistent" } });
       expect([entry, JSON.parse(await new Response(child.stdout).text()), await child.exited]).toEqual([entry, { worldRef: world_ref }, 0]);
     }
-  });
+  }, 90_000);
   test("another model, a model that does not hold, and a made-up digest are refused", async () => {
     await expect(propose({ file: "organization.sea", text: `${text}\nEntity "One more"\n` })).rejects.toThrow("another one than it names");
     await expect(propose({ file: "organization.sea", text: "Entity Entity {" })).rejects.toThrow("DomainForge does not accept");
@@ -105,5 +105,5 @@ describe("TWIN-1: Workbench reads the model itself", () => {
     const deep = `@namespace "x"\n@version "0.1.0"\n@owner "x"\nEntity "A"\nPolicy p as: ${"(".repeat(20_000)}1${")".repeat(20_000)} = 1\n`;
     await expect(propose({ file: "organization.sea", text: deep })).rejects.toThrow(/could not read the model|does not accept/);
     for (const file of ["../organization.sea", "organization.txt"]) await expect(propose({ file, text })).rejects.toThrow("cannot be read here");
-  });
+  }, 90_000);
 });

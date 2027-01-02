@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { Graph } from "@godspeedai/domainforge";
 import { packaged, resourcePath } from "../resources.ts";
 
-const MAX_MODEL = 4_000_000, READ_MS = 30_000;
+const MAX_MODEL = 4_000_000, READ_MS = 12_000;
 const tell = async (answer: object): Promise<void> => { await Bun.write(Bun.stdout, `${JSON.stringify(answer)}\n`); };
 /** Run by `readsAs` in a process of its own, which is this same program: every entry point has to answer it. Which world the text on standard input is. */
 export async function tellWorld(): Promise<number> {
@@ -22,7 +22,7 @@ export async function readsAs(ref: string, file: string, text: string): Promise<
   const name = /^world:(.+)@sha256:[0-9a-f]{64}$/.exec(ref)?.[1];
   if (!name || !/^[\w.-]{1,100}\.sea$/.test(file) || text.length > MAX_MODEL) throw new Error("The model that came with this organization cannot be read here. Nothing was kept");
   const child = Bun.spawn([process.execPath, ...(packaged ? [] : [fileURLToPath(new URL("../cli.ts", import.meta.url))]), "model-world"], {
-    stdin: new Blob([JSON.stringify({ name, file, text })]), stdout: "pipe", stderr: "ignore", timeout: READ_MS, killSignal: "SIGKILL", env: { PATH: process.env.PATH, HOME: process.env.HOME },
+    stdin: new Blob([JSON.stringify({ name, file, text })]), stdout: "pipe", stderr: "ignore", timeout: READ_MS, killSignal: "SIGKILL", env: { PATH: process.env.PATH, HOME: process.env.HOME, BUN_ENABLE_CRASH_REPORTING: "0" }, // a crash is expected here, and is nobody else's business
   });
   const said = await new Response(child.stdout).text();
   await child.exited;
