@@ -314,7 +314,7 @@ describe("BUR-1: All 10 bureaucracy findings (positive + near-case + 1 proposal 
     // 8. unproductive-orchestration
     {
       const h = makeMemory();
-      const leaf = await startTeam(h, "Leaf", baseManifest("leaf8"), baseBindings());
+      const leaf = await startTeam(h, "Leaf", baseManifest("leaf8", { interactions: [step("look", "Clerk")] }), baseBindings()); // No gate: the one of Top would be the same program
       const passThroughM = baseManifest("mid8", {
         roles: [{ name: "Relay" }],
         interactions: [step("relay", "Relay", { kind: "work" })],

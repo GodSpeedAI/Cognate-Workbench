@@ -270,7 +270,8 @@ describe("Standing responsibilities deterministic (service-free)", () => {
   for (const how of ["expiry", "termination"] as const) {
     test(`MAND-4: after ${how} a case under way starts no further step, in this team or another, until a person allows it`, async () => {
       const h = makeInMemoryInstitutions();
-      const other = await activateTeam(h, "Yard", machineManifest("yard4"), machineBindings);
+      // No gate of its own: it would be the same program as the one that settles this, and nobody settles what they worked on.
+      const other = await activateTeam(h, "Yard", machineManifest("yard4", { interactions: [step("look", "Clerk")] }), machineBindings);
       const team = await activateTeam(h, "Packing", machineManifest("pack4", {
         interactions: [
           step("look", "Manager", { requires_person: true }),

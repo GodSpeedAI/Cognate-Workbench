@@ -20,7 +20,11 @@ const owed = async (l: Loop, kind?: string): Promise<Any[]> => ((await act(l, "i
 const reply = (l: Loop, i: Any, choice: string, note = "", actorId?: string) => act(l, "institution.answer", { item: i.id, choice, expectedDigest: i.digest, ...(note ? { note } : {}) }, actorId ?? "operator");
 const wide = { limits: { open: 5, perDay: 50, tokens: 1_000_000, payment: 0 } }, always = { stock: 1, shelf: "A" };
 /** A person looks, a program packs, another program settles. */
+// For teams that work for another one here: another gate than its own, as nobody settles what they worked on.
+const helpers: Binding[] = machineHeld.map((b) => (b.role === "Gate" ? holds("Gate", "program", "facts.present", "shelf") : b));
 const packing = (name: string, more: Any = {}) => shop(name, { interactions: [step("look", "Manager", { requires_person: true, ...more }), step("pack", "Clerk", { after: ["look"] }), step("settle", "Gate", { kind: "settlement", after: ["pack"] })] });
+/** The same work for another team here, which settles it: a gate of its own would be the same program. */
+const ungated = (name: string) => { const m = packing(name); return { ...m, interactions: m.interactions.filter((i) => i.kind !== "settlement") }; };
 
 test("J-SENSING: a commit, a failed check, a request, a reading, a dependency and the clock each open one case, and nothing opens two", async () => {
   await withExpertApp(quiet, async (app) => {
@@ -77,7 +81,7 @@ test("J-SENSING: a promise not kept, a check that failed, a failure that comes b
 
 test("J-SENSING: where nobody listens a late piece of work is asked about once; more time asks again only when that is over too", async () => {
   await withExpertApp(quiet, async (app) => {
-    const l = loop(app), slow = await start(app, "Slow", packing("slow"), machineHeld);
+    const l = loop(app), slow = await start(app, "Slow", ungated("slow"), machineHeld);
     const id = await start(app, "Asks", shop("asks", { interactions: [step("fetch", "Clerk", { within_minutes: 60 }), step("settle", "Gate", { kind: "settlement", after: ["fetch"] })] }), [holds("Clerk", "institution", slow), ...machineHeld.slice(1)]);
     await go(app, "institution.open_case", { institutionId: id, facts: always, text: "Fetch it" });
     await l.turn(); l.clock.now += HOUR + 60_000; await l.turn(); await l.turn();
@@ -211,7 +215,7 @@ test("J-SENSING: every rule of a duty is needed, and each one is kept", async ()
 
 test("J-SENSING: the model and what was observed say who gets the work, whether it starts and who decides", async () => {
   await withExpertApp(quiet, async (app) => {
-    const l = loop(app), makes = (title: string, resource: string) => start(app, title, shop(title.toLowerCase(), { interactions: [step("make", "Manager", { resource, requires_person: true }), step("settle", "Gate", { kind: "settlement", after: ["make"] })] }), machineHeld);
+    const l = loop(app), makes = (title: string, resource: string) => start(app, title, shop(title.toLowerCase(), { interactions: [step("make", "Manager", { resource, requires_person: true }), step("settle", "Gate", { kind: "settlement", after: ["make"] })] }), helpers);
     const any: Binding[] = [holds("Clerk", "institution", "any"), ...machineHeld.slice(1)], asks = (title: string, resource: string) => start(app, title, shop(title.toLowerCase(), { interactions: [step("get", "Clerk", { resource }), step("settle", "Gate", { kind: "settlement", after: ["get"] })] }), any);
     const red = await makes("Red", "Paint"), blue = await makes("Blue", "Paint"), wood = await makes("Wood", "Timber");
     const want = async (id: string) => { await go(app, "institution.open_case", { institutionId: id, facts: always, text: "Get it" }); await l.turn(); }, count = async () => [await cases(app, red), await cases(app, blue), await cases(app, wood)].map((c) => c.length);
@@ -297,7 +301,7 @@ test("J-SENSING: a worker and the lead are replaced half way; the case goes on f
     await reply(l, nia!, "done");
     expect((await cases(app, id))[0]!.status).toBe("done");
     // The next holder is a team, and its own limit counts from now on.
-    const slow = await start(app, "Slow", packing("slow"), machineHeld); await go(app, "resource.set", { resource: `team:${slow}`, amount: 0, why: "Full" });
+    const slow = await start(app, "Slow", ungated("slow"), machineHeld); await go(app, "resource.set", { resource: `team:${slow}`, amount: 0, why: "Full" });
     await rebind("Miller", holds("Miller", "institution", slow));
     await go(app, "institution.open_case", { institutionId: id, facts: always, text: "Again" });
     expect([(await cases(app, slow)).length, stepOf((await cases(app, id))[1]!, "grind").note]).toEqual([0, "Slow has no room for grind now"]);

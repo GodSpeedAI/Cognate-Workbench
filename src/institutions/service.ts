@@ -574,6 +574,24 @@ export class InstitutionsService {
       if (next.items.some((item) => { const done = stepsOf(item, c).filter(settled).length; return done > 0 && done < item.interactions.length; })) throw no("has done part of a stage that would now be one");
     }
   }
+  /**
+   * Lets a case that needs somebody else go on with who holds the roles now, or says why it keeps who it began with. Only
+   * who does what has not begun may differ: nothing is called back, given out again, left out or credited to somebody else.
+   */
+  private renamed(record: Institution, c: InstitutionCase): string | undefined {
+    const was = revisionOf(record, c.revision), now = revisionOf(record, record.revision), way = (r: Revision) => canonicalJson([r.without ?? [], r.always ?? [], r.items.map((i) => i.interactions)]);
+    if (was.revision === now.revision) return undefined;
+    if (c.permits?.accept) return "it was accepted from another machine for the team as it was";
+    if (way(was) !== way(now)) return "how the team works has changed since";
+    const other = new Set(now.bindings.filter((b) => canonicalJson(b) !== canonicalJson(was.bindings.find((x) => x.role === b.role))).map((b) => b.role));
+    const theirs = was.items.flatMap((item, n) => (item.interactions.some((id) => other.has(record.manifest.interactions.find((i) => i.id === id)!.performed_by)) ? [{ item, n: String(n) }] : []));
+    const begun = theirs.find(({ item, n }) => { const steps = stepsOf(item, c); return steps.some((s) => s.status !== "pending" && s.status !== "failed" && s.status !== "skipped") || (c.runs[n] !== undefined && !steps.some((s) => s.status === "failed")); });
+    if (begun) return `who does ${begun.item.interactions.join(", ")} has changed since, and that has begun`;
+    // What SEA-Forge said about somebody else's work is asked anew. What failed is asked anew in any case.
+    for (const { item } of theirs) { const asked = c.permits?.[stepPermit(item)]; if (asked && !stepsOf(item, c).some((s) => s.status === "failed")) c.permits![stepPermit(item)] = { try: (asked.try ?? 1) + 1 }; }
+    c.revision = now.revision;
+    return undefined;
+  }
   private async revised(ctx: HandlerContext, record: Institution, version: number, next: Revision): Promise<void> {
     const was = bindingsOf(record).filter((b) => b.substrate === "institution").map((b) => b.participant), active = record.status === "active";
     if (active) await this.materialize(record, next, ctx);
@@ -690,7 +708,12 @@ export class InstitutionsService {
     const { teams, full } = await this.free(tenant, all.filter((id) => id !== record.institutionId));
     for (const t of teams) {
       const binding: Binding = { role, substrate: "institution", participant: t.record.institutionId, instructions: "", reason: `${t.record.title} makes ${steps[0]!.resource}, and has ${t.open} open` };
-      try { this.fits(record, binding); return { binding, because: binding.reason }; }
+      try {
+        const bindings = this.fits(record, binding), leftOut = Object.fromEntries((revisionOf(record, record.revision).without ?? []).map((id) => [id, { status: "skipped" as const }]));
+        // Somebody who could never do it for this team is no answer. Only what is sure in every case counts, as there is no case yet.
+        for (const i of steps) { const clash = await this.clashes(tenant, { team: record.title, manifest: record.manifest, bindings, c: { steps: leftOut, facts: {} }, step: i.id }, t.record); if (clash) throw new Error(clash); }
+        return { binding, because: binding.reason };
+      }
       catch (error) { refused.push(`${t.record.title}: ${error instanceof Error ? error.message : String(error)}`); }
     }
     throw new Error(`Nobody at work here can hold ${role}${refused.length ? `. ${refused.join("; ")}` : full.length ? `. ${full.join(", ")} could, and has no room` : ""}`);
@@ -785,6 +808,7 @@ export class InstitutionsService {
     const { record: c, version } = await this.caseOf(ctx.tenant, record, input.caseId);
     if (record.status !== "active") throw new Error(`This institution is ${record.status}`);
     if (c.closed) throw new Error("This case was closed. Open a new one");
+    let kept: string | undefined;
     // A person may supply a fact that was missing. What is already on record is not rewritten.
     for (const [key, value] of Object.entries(readFacts(input.facts))) if (!Object.hasOwn(c.facts, key)) c.facts[key] = value;
     if (c.status === "stopped") {
@@ -792,6 +816,7 @@ export class InstitutionsService {
       // What a stopped case gave back may be somebody else's by now.
       const short = c.origin?.kind !== "mandate" && c.claims && (await this.cells?.short(c.claims));
       if (short) throw new Error(`${short}. Try again when it is free`);
+      if (c.another) kept = this.renamed(record, c);
       // Trying again: what failed goes back to the start, with a new run for a stage.
       const { assignments } = await this.experts.state(ctx.tenant);
       for (const [n, item] of revisionOf(record, c.revision).items.entries()) {
@@ -808,7 +833,7 @@ export class InstitutionsService {
       }
       c.status = "running"; c.reason = "";
     }
-    await this.advance(record, c, version, ctx);
+    await this.advance(record, c, version, ctx, undefined, kept);
     return { institutionId: record.institutionId, caseId: c.caseId, status: c.status, reason: c.reason };
   }
 
@@ -857,6 +882,11 @@ export class InstitutionsService {
       }
       if (may && "allowed" in may && slot) delete slot.refused;
       const bad = decision === "fails" || decision === "refused";
+      const selfCellId = this.cells ? await this.cells.selfCellId() : undefined;
+      const who = bad ? [] : whoWould(interaction, revision.bindings, selfCellId, ctx.actor.id), mine = barredBy(record.manifest, revision.bindings, c, id, who, false, selfCellId);
+      const theirs = bad || mine ? undefined : upTo(await this.lineage(ctx.tenant, c), who, selfCellId);
+      if (theirs) throw new Error(`You are to do ${theirs.step.id} for ${theirs.team}, which this is for, and nobody checks or settles what they worked on, so ${id} needs somebody else. Nothing was recorded, and it still waits for ${interaction.performed_by}`);
+      if (mine) throw new Error(`You had a hand in ${mine.id}, and nobody checks or settles what they worked on, so ${id} needs somebody else. Nothing was recorded, and it still waits for ${interaction.performed_by}`);
       // The approved model asks for something to show for it. Without that it is not done, whoever says so.
       if (decision === "done" && interaction.evidence && !note.trim()) throw new Error(`Say what shows it: ${interaction.evidence}`);
       const workers = [...new Set([...(step.workers ?? []), `actor:${ctx.actor.id.trim()}`])];
@@ -869,15 +899,16 @@ export class InstitutionsService {
   }
 
   /** Takes the case as far as it can go now, and saves it. A stage that was given out is waited for, not repeated. */
-  async advance(record: Institution, c: InstitutionCase, version: number, ctx: HandlerContext, kept?: string): Promise<void> {
-    await this.move(record, c, version, ctx, kept);
+  async advance(record: Institution, c: InstitutionCase, version: number, ctx: HandlerContext, kept?: string, people?: string): Promise<void> {
+    await this.move(record, c, version, ctx, kept, people);
     await this.standing.moved(record, c, ctx);
   }
-  private async move(record: Institution, c: InstitutionCase, version: number, ctx: HandlerContext, kept?: string): Promise<void> {
+  private async move(record: Institution, c: InstitutionCase, version: number, ctx: HandlerContext, kept?: string, people?: string): Promise<void> {
     let at = version, last = kept;
     // Looking again at work that has not moved writes nothing.
-    const save = async () => { const next = canonicalJson(c); if (next === last) return; at = await this.write(ctx.tenant, caseThread(c.caseId), c, at); last = next; };
+    const save = async () => { if (people && c.another) c.reason = `${c.reason.replace(/\. This case keeps who it began with.*$/s, "")}. This case keeps who it began with, because ${people}. Close it and open a new one to use the others`; const next = canonicalJson(c); if (next === last) return; at = await this.write(ctx.tenant, caseThread(c.caseId), c, at); last = next; };
     if (c.status === "done" || c.status === "stopped") return save();
+    delete c.another;
     const revision = revisionOf(record, c.revision);
     const stop = (reason: string) => { c.status = "stopped"; c.reason = reason; };
     const waiting: string[] = [], holding: string[] = [], manifest = shaped(record.manifest, revision);
@@ -929,6 +960,8 @@ export class InstitutionsService {
       }
       // A step a person was asked for, or that another team has, is under way already.
       if (!stepsOf(item, c).some((s) => s.status === "waiting" || (s.status === "working" && !s.held)) && !(await mayGo())) continue;
+      const other = stepsOf(item, c).some((s) => s.status === "waiting" || s.status === "working") ? undefined : await this.needsAnother(record, revision, c, item, ctx.tenant);
+      if (other) { stop(other); c.another = true; return save(); }
       const may = await this.mayGoOn(record, c, item, n, ctx.tenant);
       if (may !== undefined) {
         // Nothing was started. It says what it waits for, and the loop looks again.
@@ -959,7 +992,7 @@ export class InstitutionsService {
         if (said.failed !== undefined) {
           // Whatever the reason: when another cell may have it already, that cell is told to stop.
           await this.cells?.letGo(c, String(n), said.failed, save);
-          c.steps[first.id] = { ...c.steps[first.id]!, status: "failed", note: said.failed, endedAt: this.now() }; stop(said.failed); return save();
+          c.steps[first.id] = { ...c.steps[first.id]!, status: "failed", note: said.failed, endedAt: this.now() }; stop(said.failed); if (said.another) c.another = true; return save();
         }
         continue;
       }
@@ -1001,7 +1034,7 @@ export class InstitutionsService {
         if (self.stepId && c.steps[self.stepId]) {
           c.steps[self.stepId] = { ...c.steps[self.stepId]!, status: "failed", note: self.reason };
         }
-        stop(self.reason);
+        stop(self.reason); c.another = true;
       } else {
         await this.standing.syncCaseTerms(ctx.tenant, c);
         const ev = mandateEvidenceMet(c, record.manifest);
@@ -1043,10 +1076,10 @@ export class InstitutionsService {
    * A step held by another team. The hand-over is named after this case, stage and try, so a restart or a lost answer asks for
    * the same case again. What comes back is that team's own settlement; nothing is decided here in its place.
    */
-  private async elsewhere(record: Institution, revision: Revision, c: InstitutionCase, item: PlanItem, n: number, save: () => Promise<void>, ctx: HandlerContext): Promise<{ readonly waiting?: string; readonly failed?: string }> {
+  private async elsewhere(record: Institution, revision: Revision, c: InstitutionCase, item: PlanItem, n: number, save: () => Promise<void>, ctx: HandlerContext): Promise<{ readonly waiting?: string; readonly failed?: string; readonly another?: true }> {
     const step = record.manifest.interactions.find((i) => i.id === item.interactions[0])!, named = revision.bindings.find((b) => b.role === step.performed_by)!.participant;
     const attempt = c.runs[n]?.try ?? 1, chain = [...(c.origin?.chain ?? []), record.institutionId], requestId = `${c.caseId}:${n}:${attempt}`, asker = cellOf(c);
-    const chosen = named === ANY ? c.runs[n]?.to ?? await this.pick(ctx.tenant, record, revision, step, chain) : named;
+    const chosen = named === ANY ? c.runs[n]?.to ?? await this.pick(ctx.tenant, record, revision, step, chain, c) : named;
     // It is looked at again until there is room, whoever opened the case.
     if (typeof chosen !== "string") { if (chosen.waiting) c.runs[n] = { ...c.runs[n], try: attempt, elsewhere: true }; return chosen; }
     const participant = chosen;
@@ -1091,6 +1124,9 @@ export class InstitutionsService {
     } else {
       const there = await this.institution(ctx.tenant, participant).catch(() => undefined), caseId = childOf(requestId);
       if (there?.record.status !== "active") return { failed: `${step.id} is held by a team that is not at work` };
+      // Before anything is begun there. What has begun is looked at step by step, where it is done.
+      const clash = run.childId || (await this.read(ctx.tenant, caseThread(caseId))).record ? undefined : await this.clashes(ctx.tenant, { team: record.title, manifest: record.manifest, bindings: revision.bindings, c, step: step.id }, there.record);
+      if (clash) return { failed: clash, another: true };
       if (!run.childId && !(await this.standing.openCases(ctx.tenant)).has(caseId) && (await this.free(ctx.tenant, [participant])).full.length && !(await this.read(ctx.tenant, caseThread(caseId))).record) return { waiting: `${there.record.title} has no room for ${step.id} now` };
       const inheritedClaims = c.origin?.claims !== undefined ? c.origin.claims : c.claims;
       const request = sha256({ requestId, text, facts, doneWhen: c.doneWhen, chain }), ask = { facts, text, doneWhen: c.doneWhen, workspaceId: c.workspaceId, caseId, origin: { kind: "institution" as const, id: c.caseId, step: step.id, chain, ...(asker ? { cell: asker, ...(c.origin?.permission ? { permission: c.origin.permission } : {}), ...(inheritedClaims !== undefined ? { claims: inheritedClaims } : {}) } : {}) } };
@@ -1114,14 +1150,56 @@ export class InstitutionsService {
     return {};
   }
 
+  /** Why a step is not given to whoever is named for it: they did what it checks, here, or are to check or settle it for whoever asked. */
+  private async needsAnother(record: Institution, revision: Revision, c: InstitutionCase, item: PlanItem, tenant: string): Promise<string | undefined> {
+    const selfCellId = this.cells ? await this.cells.selfCellId() : undefined, up = await this.lineage(tenant, c);
+    for (const id of item.interactions) {
+      const step = record.manifest.interactions.find((i) => i.id === id)!, who = whoWould(step, revision.bindings, selfCellId);
+      if (!who.length) continue;
+      const name = revision.bindings.find((b) => b.role === step.performed_by)!.participant, did = barredBy(record.manifest, revision.bindings, c, id, who, false, selfCellId);
+      if (did) return `${id} needs somebody else: ${name} had a hand in ${did.id}, and nobody checks or settles what they worked on. Name another holder for ${step.performed_by}`;
+      const above = upTo(up, who, selfCellId);
+      if (above) return `${id} was not given to ${name}: they are to do ${above.step.id} for ${above.team}, which this is for, and nobody checks or settles what they worked on. Name another holder for ${step.performed_by} here, or for ${above.step.performed_by} there`;
+    }
+    return undefined;
+  }
+  /** The cases this one is for, from the nearest up, on this machine. Read once for everybody who is looked at. */
+  private async lineage(tenant: string, c: Pick<InstitutionCase, "origin">): Promise<Above[]> {
+    const found: Above[] = [];
+    for (let at = c.origin; at?.kind === "institution" && at.step && found.length < MAX_CHAIN;) {
+      const parent: InstitutionCase | undefined = (await this.read<InstitutionCase>(tenant, caseThread(at.id))).record;
+      if (!parent) break;
+      const { record } = await this.institution(tenant, parent.institutionId), step = at.step;
+      // A question from an Expert at work there. Who answers it is not counted as having done a step, so what lies above is not about them.
+      if (!record.manifest.interactions.some((i) => i.id === step)) break;
+      found.push({ team: record.title, manifest: record.manifest, bindings: revisionOf(record, parent.revision).bindings, c: parent, step: at.step });
+      at = parent.origin;
+    }
+    return found;
+  }
+  /** Why this team cannot do the step: it, or somebody sure to work on it there, is to check or settle it here, or further up. Another machine's people are not known here. */
+  private async clashes(tenant: string, here: Above, there: Institution): Promise<string | undefined> {
+    const selfCellId = this.cells ? await this.cells.selfCellId() : undefined, held = revisionOf(there, there.revision), up = [here, ...(await this.lineage(tenant, here.c))], step = here.step;
+    const itself = upTo(up, [doer(there.institutionId)], selfCellId);
+    if (itself) return `${step} was not handed to ${there.title}: that team is to do ${itself.step.id} for ${itself.team}, and nobody checks or settles what they worked on. Name another holder for one of the two`;
+    for (const i of there.manifest.interactions.filter((x) => sure(there.manifest, x, { steps: {}, facts: here.c.facts }, held.without))) {
+      const above = upTo(up, whoWould(i, held.bindings, selfCellId), selfCellId);
+      if (above) return `${step} was not handed to ${there.title}: ${held.bindings.find((b) => b.role === i.performed_by)!.participant} would do ${i.id} there and ${above.step.id} for ${above.team}, and nobody checks or settles what they worked on. Name another holder for ${i.performed_by} there, or for ${above.step.performed_by} at ${above.team}`;
+    }
+    return undefined;
+  }
+
   /** The team that does a step no team is named for: one whose approved model makes it, that may hold the role, and has room. */
-  private async pick(tenant: string, record: Institution, revision: Revision, step: Interaction, chain: readonly string[]): Promise<string | { readonly waiting?: string; readonly failed?: string }> {
+  private async pick(tenant: string, record: Institution, revision: Revision, step: Interaction, chain: readonly string[], c: InstitutionCase): Promise<string | { readonly waiting?: string; readonly failed?: string; readonly another?: true }> {
+    let passed: string | undefined;
     const { teams, full } = await this.free(tenant, (step.resource ? await this.standing.able(tenant, step.resource) : []).filter((id) => !chain.includes(id)));
     for (const t of teams) {
       if (compilePlan(t.record.manifest, bindingsOf(t.record)).blockers.length) continue;
+      const clash = await this.clashes(tenant, { team: record.title, manifest: record.manifest, bindings: revision.bindings, c, step: step.id }, t.record);
+      if (clash) { passed ??= clash; continue; }
       try { assertSeparated(revision.bindings.map((b) => (b.role === step.performed_by ? { ...b, participant: t.record.institutionId } : b)), record.manifest); return t.record.institutionId; } catch { /* It may not hold this role. The next one may. */ }
     }
-    return full.length ? { waiting: `${full.join(", ")} could do ${step.id}, and has no room now` } : { failed: `No team at work makes ${step.resource ?? step.id}` };
+    return full.length ? { waiting: `${full.join(", ")} could do ${step.id}, and has no room now` } : passed ? { failed: passed, another: true } : { failed: `No team at work makes ${step.resource ?? step.id}` };
   }
 
   /** What a case says to whoever asked for it. */
@@ -1328,11 +1406,39 @@ export function whoDid(i: Interaction, bindings: readonly Binding[], c: Pick<Ins
  */
 export function apart(manifest: Manifest, c?: Pick<InstitutionCase, "steps">, bindings: readonly Binding[] = [], selfCellId?: string): string[] {
   const by = (i: Interaction) => (c ? whoDid(i, bindings, c, selfCellId) : []), done = (i: Interaction) => c?.steps[i.id]?.status === "done";
-  return manifest.interactions.filter((i) => i.kind === "settlement" || i.reviews).flatMap((check) => manifest.interactions
-    .filter((i) => i.id !== check.id && (check.kind === "settlement" ? i.kind === "work" : i.id === check.reviews))
-    .filter((i) => !c || !done(i) || !done(check) || !by(check).some((b) => by(i).includes(b)))
-    .map((i) => `${check.id} from ${i.id}`));
+  return pairsOf(manifest).filter(({ check, work }) => !c || !done(work) || !done(check) || !by(check).some((b) => by(work).includes(b))).map(({ check, work }) => `${check.id} from ${work.id}`);
 }
+const pairsOf = (manifest: Manifest): { readonly check: Interaction; readonly work: Interaction }[] => manifest.interactions.filter((i) => i.kind === "settlement" || i.reviews).flatMap((check) => manifest.interactions
+  .filter((i) => i.id !== check.id && (check.kind === "settlement" ? i.kind === "work" : i.id === check.reviews)).map((work) => ({ check, work })));
+
+/**
+ * The step that keeps these people from doing step `id`: the rule above, asked before the work is given out instead of after it is
+ * done. It counts who did the steps that are done and, with `ahead`, who is named for those still to come. Undefined: nothing known
+ * keeps them from it. That is never a permission: the rule above still has the last word.
+ */
+export function barredBy(manifest: Manifest, bindings: readonly Binding[], c: Pick<InstitutionCase, "steps" | "facts">, id: string, who: readonly string[], ahead = false, selfCellId?: string): Interaction | undefined {
+  return pairsOf(manifest).flatMap(({ check, work }) => (check.id === id ? [work] : work.id === id ? [check] : [])).find((other) => {
+    const status = c.steps[other.id]?.status;
+    if (status === "skipped" || (status !== "done" && !(ahead && sure(manifest, other, c)))) return false;
+    return whoDid(other, bindings, status === "done" ? c : { steps: {} }, selfCellId).some((w) => who.includes(w));
+  });
+}
+/** Whether a step is sure to be done: not left out, its condition known to be true, and what it reviews sure to be done as well. */
+const sure = (manifest: Manifest, i: Interaction, c: Pick<InstitutionCase, "steps" | "facts">, without: readonly string[] = []): boolean => {
+  const status = c.steps[i.id]?.status, of = i.reviews ? manifest.interactions.find((x) => x.id === i.reviews) : undefined;
+  if (status === "done") return true;
+  if (status === "skipped" || without.includes(i.id) || (i.when !== null && !c.steps[i.id]?.forced && compare(parseCondition(i.when)!, c.facts) !== true)) return false;
+  return !of || sure(manifest, of, c, without);
+};
+/** A case that waits for work, and its step that does. */
+interface Above { readonly team: string; readonly manifest: Manifest; readonly bindings: readonly Binding[]; readonly c: Pick<InstitutionCase, "steps" | "facts" | "origin">; readonly step: string }
+/** The nearest step that these people did or are to do in the cases above, and could not once they had worked on this. */
+const upTo = (cases: readonly Above[], who: readonly string[], selfCellId?: string): { readonly step: Interaction; readonly team: string } | undefined => {
+  for (const at of cases) { const step = who.length ? barredBy(at.manifest, at.bindings, at.c, at.step, who, true, selfCellId) : undefined; if (step) return { step, team: at.team }; }
+  return undefined;
+};
+/** Who a step would be done by, as its holder is named now. With an account: by that account. */
+const whoWould = (i: Interaction, bindings: readonly Binding[], selfCellId?: string, actorId?: string): string[] => whoDid(i, bindings, { steps: actorId ? { [i.id]: { status: "done", by: actorId } } : {} }, selfCellId);
 
 /** Detailed self-settlement refusal including the settlement/check step that must be retried by a distinct actor. */
 export function selfSettledDetail(manifest: Manifest, bindings: readonly Binding[], c: Pick<InstitutionCase, "steps">, selfCellId?: string): { readonly stepId?: string; readonly reason: string } | undefined {

@@ -84,9 +84,10 @@ test("J-EVIDENCE: EVID-1 cross-machine overlapping worker refuses self-settlemen
     const plantCase1 = (await go(plant, "institution.read", { institutionId: supplierOverlap })).cases[0];
     await decide(plant, { institutionId: supplierOverlap, caseId: plantCase1.caseId, interaction: "make", decision: "done", note: "made by shared-alice on plant" });
     await until(async () => { await tick(plant); await tick(shop); return (await stepOf(shop, shopOverlap)).status === "done"; }, Boolean, "shop received overlap work");
-    const overlapResult = await decide(shop, { institutionId: shopOverlap, caseId: overlapCase, interaction: "settle", decision: "done", note: "shared-alice self-settle" });
-    expect(overlapResult.status).toBe("stopped");
-    expect(overlapResult.reason).toContain("someone who did the work");
+    // Who worked on the other machine is known only once the work is back. Then shared-alice is not even asked to settle it, and cannot.
+    const overlapView = (await go(shop, "institution.read", { institutionId: shopOverlap })).cases.find((c: Any) => c.caseId === overlapCase);
+    expect(overlapView).toMatchObject({ status: "stopped", reason: expect.stringContaining("settle needs somebody else: Boss Local had a hand in deliver") });
+    await expect(decide(shop, { institutionId: shopOverlap, caseId: overlapCase, interaction: "settle", decision: "done", note: "shared-alice self-settle" })).rejects.toThrow("not waiting");
 
     // Case 2 (POSITIVE): Distinct remote worker completes work on Plant, human "operator" settles on Shop -> DONE & SETTLED!
     const { caseId: distinctCase } = await go(shop, "institution.open_case", { institutionId: shopDistinct, facts: { shelf: "DISTINCT", stock: 1 }, text: "Distinct" });

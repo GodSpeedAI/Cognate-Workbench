@@ -272,20 +272,21 @@ describe("J-NERVOUS (#325): production sensing, hard spending ceiling, depth bou
         world_ref: "world:chain-leaf@sha256:1",
       };
       const chainIds: string[] = [];
-      let nextInstId = await start(app, "Chain-8", leafManifest, [holds("Leaf", "program", "facts.compare", "ok = yes")]);
+      let nextInstId = await start(app, "Chain-8", leafManifest, [holds("Leaf", "program", "facts.present", "ok")]);
       chainIds[MAX_CHAIN] = nextInstId;
       for (let i = MAX_CHAIN - 1; i >= 0; i--) {
         const mChain: Manifest = {
           ...manifest([
             step("delegate", "NextTeam", { kind: "work" }),
-            step("done", "Settler", { kind: "settlement", after: ["delegate"] }),
+            // Only the first team settles: the same program further down would be settling what it worked on.
+            ...(i === 0 ? [step("done", "Settler", { kind: "settlement", after: ["delegate"] })] : []),
           ]),
           namespace: `chain-${i}`,
           world_ref: `world:chain-${i}@sha256:1`,
         };
         nextInstId = await start(app, `Chain-${i}`, mChain, [
           holds("NextTeam", "institution", nextInstId),
-          holds("Settler", "program", "facts.compare", "ok = yes"),
+          ...(i === 0 ? [holds("Settler", "program", "facts.compare", "ok = yes")] : []),
         ]);
         chainIds[i] = nextInstId;
       }
