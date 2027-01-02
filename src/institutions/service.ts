@@ -1126,7 +1126,11 @@ export class InstitutionsService {
         if ("refused" in said) { slot.refused = said.refused; await save(); return { failed: `${step.id} was not sent: ${said.refused}` }; }
         delete slot.refused;
         // The other cell may have the work already, under the one before.
-        if (before?.expected && before.ledgerEntry !== slot.held!.ledgerEntry) c.permits![`${key}#${before.ledgerEntry}`] = { held: before };
+        if (before?.expected && before.ledgerEntry !== slot.held!.ledgerEntry) {
+          // While the other cell takes nothing it is asked again and again. Those that came to nothing are in SEA-Forge's record; here the last is enough.
+          for (const [k, p] of Object.entries(c.permits!)) if (k.startsWith(`${key}#`) && p.held?.settlement?.status === "rejected") delete c.permits![k];
+          c.permits![`${key}#${before.ledgerEntry}`] = { held: before };
+        }
         await save();
       }
       const sent = slot.held!, said = await cells.ask(to, ask, sent, run.childId);
