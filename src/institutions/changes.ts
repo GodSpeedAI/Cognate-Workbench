@@ -128,7 +128,15 @@ export function wider(was: Terms, now: Terms): string[] {
 export class Changes {
   constructor(readonly standing: StandingWork) {}
   private get institutions() { return this.standing.institutions; }
-  async read(tenant: string, id: string): Promise<Change | undefined> { return (await this.institutions.read<Change>(tenant, changeThread(id))).record; }
+  /** A change as it stands. One that nobody could answer when it was proposed is answered by whoever can now; whom it was asked of stays otherwise. */
+  async read(tenant: string, id: string): Promise<Change | undefined> {
+    const c = (await this.institutions.read<Change>(tenant, changeThread(id))).record, mine = c?.status === "waiting" && !c.decidedBy?.holder ? await this.there(tenant, c.by.institution) : undefined;
+    if (!c || !mine) return c;
+    try {
+      const now = await this.authority(tenant, c, mine);
+      return now.value?.holder && c.answers ? { ...c, decidedBy: now.value, because: c.because === c.answers.needsAuthority.because ? now.because : c.because, answers: { ...c.answers, needsAuthority: now } } : c;
+    } catch (error) { if (!(error instanceof Error) || error.message === "stopped") throw error; return c; } // What it is about is gone.
+  }
   private async there(tenant: string, id: string): Promise<Institution | undefined> { return (await this.institutions.read<Institution>(tenant, institutionThread(id))).record; }
   private async duty(tenant: string, id: string): Promise<Mandate | undefined> { return (await this.institutions.read<Mandate>(tenant, mandateThread(id))).record; }
   private async save(tenant: string, c: Change): Promise<void> {
@@ -275,9 +283,7 @@ export class Changes {
   /** Derives all five discovery answers even when validation/shaping fails early, so no proposal is ever persisted with null answers. */
   private async fallbackAnswers(tenant: string, c: Change, mine: Institution, cases: readonly InstitutionCase[], why: string): Promise<Answers> {
     const { temporaryEnough, standingCheaper } = this.caseAnswers(cases);
-    const role = mine.manifest.interactions.find((x) => bindingsOf(mine).find((b) => b.role === x.performed_by)?.substrate === "person" && ["settlement", "decision"].includes(x.kind))?.performed_by ?? bindingsOf(mine).find((b) => b.substrate === "person")?.role ?? "";
-    const roleBinding = bindingsOf(mine).find((b) => b.role === role);
-    const decides: Decider = { institution: mine.title, institutionId: mine.institutionId, role, holder: roleBinding?.participant ?? "", ...(roleBinding?.actorId ? { actorId: roleBinding.actorId } : {}) };
+    const decides = await this.standing.conflicts.decider(tenant, [mine], "");
     // Still derive coverage & capable teams from persisted records whenever a concern can be identified.
     let coveredBy: Answer<string | null> = yes(null, `Not covered: ${why}`);
     let teamsAble: Answer<{ readonly id: string; readonly title: string }[]> = yes([], `Not routed to another team: ${why}`);
@@ -434,14 +440,11 @@ export class Changes {
     const about = c.kind === "duty.new" ? [(terms as unknown as Terms).serves.name, ...effectsOf(terms as unknown as Terms).map((e) => e.subject)] : [c.target!.id, ...(m ? [m.terms.serves.name] : [])];
     const teams = [m ? (await this.there(tenant, m.institutionId))! : c.kind === "team.dissolve" || (c.kind === "routine.change" && !m) ? (await this.there(tenant, c.target!.id))! : mine, ...(c.to ? [(await this.there(tenant, c.to.id))!] : [])];
     // From what is on record, never from the words of whoever asks: they would choose their own judge.
-    const people = (i: Institution): string => (m?.institutionId === i.institutionId ? m.terms.owner : own?.institutionId === i.institutionId ? own.terms.owner : i.manifest.interactions.find((x) => bindingsOf(i).find((b) => b.role === x.performed_by)?.substrate === "person" && ["settlement", "decision"].includes(x.kind))?.performed_by ?? bindingsOf(i).find((b) => b.substrate === "person")?.role ?? "");
+    const t0 = teams[0]!, owner = m?.institutionId === t0.institutionId ? m.terms.owner : own?.institutionId === t0.institutionId ? own.terms.owner : undefined;
     let decides: Decider | undefined;
     for (const a of about) { const d = await this.standing.conflicts.decider(tenant, teams, a); if (d.role) { decides = d; break; } }
-    if (!decides) {
-      const t0 = teams[0]!, role0 = people(t0), b0 = bindingsOf(t0).find((y) => y.role === role0);
-      decides = { institution: t0.title, institutionId: t0.institutionId, role: role0, holder: b0?.participant ?? "", ...(b0?.actorId ? { actorId: b0.actorId } : {}) };
-    }
-    return yes(decides, `${why}. ${named(decides)} decides`);
+    decides ??= await this.standing.conflicts.decider(tenant, [t0], "", owner ? [{ i: t0, role: owner }] : []);
+    return yes(decides, decides.holder ? `${why}. ${named(decides)} decides` : `${why}. More than one person decides in ${decides.institution}, so nobody can say yes to this alone`);
   }
 
   /** What makes two proposals the same one, however they are worded and in whatever order: which words would change counts, not what they say. */
@@ -676,8 +679,8 @@ export class Changes {
     const [title, asks, then] = c.outcome === "case-there" ? [what[c.kind][0], `Ask ${c.answers!.teamsAble.value[0]!.title} once instead?`, "One case is opened there. No standing responsibility is made"] : one ? [what[c.kind][0], "Do it once instead?", "One case is opened. No standing responsibility is made"] : what[c.kind];
     return {
       id: `change:${c.id}`, kind: "change", at: c.at, since: c.at, title, asks, because: [c.reason, ...(conditionsIn(c.terms).length ? [`The new condition: ${conditionsIn(c.terms).join(", or ")}`] : []), ...(c.still ? [`${c.still.cases} of the ${c.still.of} cases it cites would have started all the same`] : []), ...(c.because ? [c.because] : [])].map((x) => x.replace(/\.$/, "")).join(". "), institutionId: c.by.institution, institution: c.by.title, worldRef: (await this.there(tenant, c.by.institution))?.worldRef ?? "", mandateId: c.target?.id.startsWith("mandate-") ? c.target.id : null, caseId: c.by.case, step: c.by.step, role: d.role || null, facts: {},
-      who: { institution: d.institution, holder: d.holder }, stake: c.answers?.standingCheaper.because ?? "How this team works", ifNothing: "Nothing changes", standing: "inferred", recommend: null,
-      choices: [{ id: "approve", label: one ? "Open one case" : "Yes", then }, { id: "decline", label: "No", then: "Nothing changes, and it is not asked again for 30 days" }],
+      who: { institution: d.institution, holder: d.holder }, stake: c.answers?.standingCheaper.because ?? "How this team works", ifNothing: d.holder ? "Nothing changes" : `Nothing changes. Nobody can answer alone: let one person decide in ${d.institution}`, standing: "inferred", recommend: null,
+      choices: !d.holder ? [] : [{ id: "approve", label: one ? "Open one case" : "Yes", then }, { id: "decline", label: "No", then: "Nothing changes, and it is not asked again for 30 days" }],
       evidence: c.evidence.map((e) => ({ step: e.caseId, by: c.by.holder, verdict: null, output: `${e.status}${e.at ? `, opened ${e.at.slice(0, 16).replace("T", " ")}` : ""}${e.shows && c.shows ? `, ${c.shows}` : ""}`, assignmentId: null })), digest: changeDigest(c),
       proposed: { kind: c.kind, target: c.target ?? null, to: c.to ?? null, terms: c.terms ?? null, answers: c.answers },
     };

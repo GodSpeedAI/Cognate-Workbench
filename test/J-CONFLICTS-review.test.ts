@@ -254,8 +254,39 @@ test("J-CONFLICTS review: the order in which roles are declared decides nothing"
       expect(await asked(kind, t([["Mara"], ["Mara", "operator"], ["Mara", "another"]]), [["Mara", "operator"]])).toEqual(nobody);
       // One person in several roles, who has an account in one of them only.
       expect(await asked(kind, t([["Mara"], ["Mara", "operator"]]), t([["mara "], ["Mara", "operator"]]))).toEqual(mara);
+      // Nobody who only settles steps in for two who decide.
+      if (kind === "decision") {
+        const two = made("a", kind, t([["Mara", "operator"], ["Bo", "bo"]])), like = two.manifest.interactions[0]!;
+        const more = { ...two, manifest: { ...two.manifest, interactions: [{ ...like, id: "end", kind: "settlement", performed_by: "R9" }, ...two.manifest.interactions] }, revisions: [{ ...two.revisions[0]!, bindings: [...two.revisions[0]!.bindings, { role: "R9", substrate: "person", participant: "Cy", actorId: "cy" }] }] } as unknown as typeof base;
+        for (const subject of ["something else", "s0"]) expect((await conflicts.decider("local", [more], subject)).holder).toBe(subject === "s0" ? (turned ? "Bo" : "Mara") : "");
+        expect((await conflicts.decider("local", [more], "", [{ i: more, role: "R9" }])).holder).toBe("Cy");
+      }
       const d = await conflicts.decider("local", [made("a", kind, t([["Mara"], ["Mara", "operator"]]))], "something else");
       expect([d.holder, d.actorId]).toEqual(mara);
+    }
+  });
+}, T);
+
+test("J-CONFLICTS review: of two who decide, neither says yes to a change alone; once it is one person, that person can", async () => {
+  await withExpertApp(quiet, async (app) => {
+    const l = loop(app), ran: string[] = [], roles = ["Clerk", "Gate", "First", "Second"];
+    const form = { ...machine("two"), roles: roles.map((name) => ({ name })), interactions: [...machine("two").interactions, step("one", "First", { kind: "decision", after: ["settle"], when: "risk = high" }), step("two", "Second", { kind: "decision", after: ["settle"], when: "risk = low" })] } as Manifest;
+    for (const turned of [false, true]) {
+      const id = await start(app, `Two ${turned}`, { ...form, namespace: `two${turned}`, world_ref: `world:two${turned}@sha256:1`, interactions: turned ? [...form.interactions.slice(0, 2), form.interactions[3]!, form.interactions[2]!] : form.interactions }, [...machineHeld.slice(0, 2), holds("First", "person", "Mara", "", "operator"), holds("Second", "person", "Bo", "", "bo")]);
+      for (const shelf of ["A", "B", "C"]) ran.push((await go(app, "institution.open_case", { institutionId: id, facts: { stock: 1, shelf, risk: "none" }, text: "x" })).caseId);
+      const { record } = await l.institutions.institution("local", id);
+      await l.institutions.exclusive(() => l.institutions.standing.changes.propose("local", `change-two-${turned}`, { kind: "resource.change", target: `crane${turned}`, terms: { amount: 2 }, reason: "It is better", shows: "stock = 1", evidence: ran.slice(-3) }, { record, holder: "Ann", step: "look" }));
+      const shown = async () => (await items(app)).find((i) => i.id === `change:change-two-${turned}`)!;
+      const before = await shown();
+      expect(before).toMatchObject({ choices: [], who: { holder: "" }, ifNothing: expect.stringContaining("let one person decide") });
+      await expect(answer(app, before, "approve")).rejects.toThrow();
+      const { institution } = await go(app, "institution.read", { institutionId: id });
+      await go(app, "institution.rebind", { institutionId: id, expectedRevision: institution.revision, role: "Second", binding: holds("Second", "person", "Mara", "", "operator") });
+      const after = await shown();
+      expect(after.who.holder).toBe("Mara");
+      expect(after.choices.map((c: Any) => c.id)).toEqual(["approve", "decline"]);
+      await answer(app, after, "approve");
+      expect((await l.institutions.standing.resources("local"))[`crane${turned}`]?.amount).toBe(2);
     }
   });
 }, T);

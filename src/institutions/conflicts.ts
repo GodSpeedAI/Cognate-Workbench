@@ -363,19 +363,20 @@ export class Conflicts {
       const b = bindingsOf(x).find((y) => y.role === role);
       return { institution: x.title, institutionId: x.institutionId, role, holder: b?.participant ?? "", ...(b?.actorId ? { actorId: b.actorId } : {}) };
     };
-    // Whoever it is, it is one person in every role that qualifies. The order things are declared in decides nothing.
-    const of = (i: Institution, kind: string, which: (s: Manifest["interactions"][number]) => boolean = () => true) => onePerson(i.manifest.interactions.filter((s) => s.kind === kind && personBound(i, s.performed_by) && which(s)).map((s) => as(i, s.performed_by)));
+    const nobody: Decider = { institution: one ? teams[0]!.title : "No team above both", role: "", holder: "" };
+    // Whoever it is, it is one person in every role that qualifies. Where several people qualify it is none of them: the order things
+    // are declared in decides nothing, and nobody with less of a say steps in for them. Only a step that is not there is passed over.
+    const pick = (i: Institution, roles: readonly string[]): Decider | undefined => (roles.length ? onePerson(roles.map((r) => as(i, r))) ?? nobody : undefined);
+    const of = (i: Institution, kind: string, which: (s: Manifest["interactions"][number]) => boolean = () => true) => pick(i, i.manifest.interactions.filter((s) => s.kind === kind && personBound(i, s.performed_by) && which(s)).map((s) => s.performed_by));
     const right = (i: Institution) => of(i, "decision", (s) => low(s.id) === low(subject) || low(s.resource) === low(subject));
-    for (const i of [...over, ...(one ? teams.slice(0, 1) : [])]) { const d = right(i); if (d) return d; }
     const head = (i: Institution) => of(i, "decision") ?? of(i, "settlement");
-    const only = (i: Institution) => onePerson(bindingsOf(i).filter((b) => b.substrate === "person" && b.participant.trim() !== "").map((b) => as(i, b.role)));
+    const only = (i: Institution) => pick(i, bindingsOf(i).filter((b) => b.substrate === "person" && b.participant.trim() !== "").map((b) => b.role));
+    for (const i of [...over, ...(one ? teams.slice(0, 1) : [])]) { const d = right(i); if (d) return d; }
     const top = one || !over[0] ? undefined : head(over[0]);
     if (top) return top;
     const sides = owners.map((o) => as(o.i, o.role));
-    const found = one ? onePerson(sides) ?? head(teams[0]!) ?? only(teams[0]!)
-      : onePerson([...sides, ...teams.filter((t) => !owners.some((o) => o.i.institutionId === t.institutionId)).map((t) => head(t) ?? only(t) ?? as(t, ""))]);
-    if (found) return found;
-    return { institution: "No team above both", role: "", holder: "" };
+    if (one) return onePerson(sides) ?? head(teams[0]!) ?? only(teams[0]!) ?? nobody;
+    return onePerson([...sides, ...teams.filter((t) => !owners.some((o) => o.i.institutionId === t.institutionId)).map((t) => head(t) ?? only(t) ?? nobody)]) ?? nobody;
   }
   /** Teams that give work to all of these, directly or through others, and are none of them. */
   private async above(tenant: string, teams: readonly Institution[]): Promise<Institution[]> {
