@@ -25,21 +25,40 @@ const PAGE = 50, CASES = 20;
 /** What is said in it, without the names of its fields: those are in every team. */
 const valuesIn = (x: unknown): string[] => (x === null || x === undefined ? [] : typeof x === "object" ? Object.values(x).flatMap(valuesIn) : [String(x)]);
 
+const AT_WORK = 12, PER_TEAM = 3, SHOWN = 240;
+const short = (x: string): string => (x.length > SHOWN ? `${x.slice(0, SHOWN)}…` : x);
+/**
+ * What a team is on right now: what set it off, and what its own Experts have found so far. Without it a team can only guess from
+ * titles that another one is on the same thing. Only work under a standing responsibility is shown: what a person opened stays
+ * with them, and so does work for another machine. Only a step with an Assignment was done by this team's own Experts: a role that
+ * an Expert holds now may have been answered by a person or by another machine before.
+ */
+export function atWork(i: Pick<Institution, "institutionId" | "title" | "manifest">, cases: readonly InstitutionCase[]) {
+  return cases.filter((c) => c.institutionId === i.institutionId && c.origin?.kind === "mandate" && (c.status === "running" || c.status === "waiting") && !c.closed).slice(-PER_TEAM).map((c) => ({
+    case: c.caseId, team: i.institutionId, title: i.title, duty: c.origin!.id, since: c.openedAt, for: short(c.text.split("\n")[0]!), facts: Object.fromEntries(Object.entries(c.facts).slice(0, 8).map(([k, v]) => [k, typeof v === "string" ? short(v) : v])),
+    found: i.manifest.interactions.flatMap((x) => { const step = c.steps[x.id]; return step?.assignmentId && step.status === "done" && step.output?.trim() ? [{ step: x.id, says: short(step.output.trim()) }] : []; }),
+  }));
+}
+
 export async function overview(standing: StandingWork, tenant: string, input: Record<string, unknown>, own?: string) {
   const s = standing.institutions, about = typeof input.about === "string" ? [...new Set(input.about.toLowerCase().match(/[\p{L}\p{N}][\p{L}\p{N}\p{M}]*/gu) ?? [])] : [], after = typeof input.after === "string" ? input.after : "";
+  const work = await standing.work(tenant), openEntries = Object.entries(work.open).map(([caseId, o]) => ({ caseId, ...o }));
+  const onNow = async (i: Institution) => atWork(i, (await Promise.all(openEntries.filter((o) => o.institutionId === i.institutionId && o.mandateId && o.status !== "stopped").slice(-CASES).map(async (o) => (await s.read<InstitutionCase>(tenant, caseThread(o.caseId))).record))).flatMap((c) => c ?? []));
   const ids = await s.registryIds(tenant), from = after ? ids.indexOf(after) + 1 : 0, teams: Institution[] = [];
   let more: string | null = null;
   const dutiesOf = async (id: string): Promise<Mandate[]> => { const found: Mandate[] = []; for (const m of await standing.listed(tenant, `of\n${id}`)) found.push((await standing.mandate(tenant, m)).record); return found; };
   for (const id of ids.slice(from)) {
     const i = (await s.read<Institution>(tenant, institutionThread(id))).record;
     if (!i || i.status !== "active") continue;
-    // Each word, wherever it stands in what the team is and looks after.
-    if (about.length) { const said = valuesIn([i.title, i.manifest.roles, i.manifest.interactions, (await dutiesOf(id)).map((m) => m.terms)]).join("\n").toLowerCase(); if (!about.every((w) => said.includes(w))) continue; }
+    // Each word, wherever it stands in what the team is, looks after and is on now.
+    if (about.length) { const said = valuesIn([i.title, i.manifest.roles, i.manifest.interactions, (await dutiesOf(id)).map((m) => m.terms), await onNow(i)]).join("\n").toLowerCase(); if (!about.every((w) => said.includes(w))) continue; }
     if (teams.length === PAGE) { more = teams.at(-1)!.institutionId; break; }
     teams.push(i);
   }
-  const work = await standing.work(tenant), openEntries = Object.entries(work.open).map(([caseId, o]) => ({ caseId, ...o })), open = Object.values(work.open), capacity = await standing.resources(tenant), duties: Mandate[] = [];
+  const open = Object.values(work.open), capacity = await standing.resources(tenant), duties: Mandate[] = [];
   for (const i of teams) duties.push(...await dutiesOf(i.institutionId));
+  // The newest first, whichever team it is of. A team's own cases are in `cases`.
+  const now = (await Promise.all(teams.filter((i) => i.institutionId !== own).map(onNow))).flat().sort((a, b) => b.since.localeCompare(a.since));
   const row = <T extends object>(how: Standing, x: T) => ({ ...x, standing: how }), titled = (id: string) => teams.find((i) => i.institutionId === id)?.title ?? "";
   const conflicts = (await Promise.all(Object.entries(work.matters ?? {}).filter(([, k]) => k === "conflict").slice(0, PAGE).map(([id]) => standing.conflicts.read(tenant, id)))).flatMap((c) => (c?.status === "open" ? [c] : []));
   const conflict = (c: Conflict) => ({
@@ -68,6 +87,7 @@ export async function overview(standing: StandingWork, tenant: string, input: Re
     teams: teams.map((i) => row("declared", { id: i.institutionId, title: i.title, model: i.worldRef, for_a_while: i.temporary?.until ?? null, roles: i.manifest.roles.map((r) => { const b = bindingsOf(i).find((x) => x.role === r.name); return { role: r.name, held_by: b?.substrate ?? "unassigned", holder: b?.participant ?? "" }; }), can: worked(i).interactions.map((x) => ({ step: x.id, makes: x.resource ?? null, kind: x.kind })), measures: (i.manifest.measures ?? []).map((m) => m.name), policies: i.manifest.policies.map((p) => p.name), relations: i.manifest.relations ?? [] })),
     duties: duties.map((m) => row("declared", { id: m.mandateId, team: m.institutionId, title: m.terms.title, serves: m.terms.serves, owner: m.terms.owner, watches: m.terms.watches, limits: m.terms.limits, claims: m.terms.claims, priority: m.terms.priority, effects: m.terms.effects ?? [], relies: m.terms.relies ?? [], windows: m.terms.windows ?? [], allows: m.terms.allows ?? [], until: m.expiresAt })),
     work: [...teams.map((i) => row("observed", { team: i.institutionId, title: titled(i.institutionId), open: open.filter((c) => c.institutionId === i.institutionId && c.status !== "stopped").length })), ...duties.map((m) => row("observed", { duty: m.mandateId, title: m.terms.title, status: m.status, completed: m.completed ?? 0, settled: m.settled, stopped: m.stopped, used: m.used, waiting: m.pending.length }))],
+    at_work: now.slice(0, AT_WORK).map((x) => row("observed", x)), ...(now.length > AT_WORK ? { at_work_not_shown: now.length - AT_WORK } : {}),
     // TWIN-2: execution-derived observed state, commitments, attributable per-team resource use, settlements, and history.
     derived: teamDerived,
     limits: Object.entries(capacity).flatMap(([resource, c]) => [row("declared", { resource, amount: c.amount, why: c.why }), row("observed", { resource, used: open.filter((o) => o.status !== "stopped").flatMap((o) => o.claims ?? []).filter((x) => x.resource === resource).reduce((n, x) => n + x.amount, 0) })]),
