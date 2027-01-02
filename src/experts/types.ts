@@ -72,8 +72,10 @@ export interface Handoff {
   rlmChildren?: RlmChildOutcome[];
   /** A change to the organization, or a conflict between duties, that this Expert wants looked at. Words on a record: they
    *  grant nothing and start nothing. Only a case of an organization reads them (`src/institutions/changes.ts`). */
-  proposal?: Record<string, unknown>; conflict?: Record<string, unknown>;
+  proposal?: Record<string, unknown>; conflict?: Record<string, unknown>; /** More of them, where the work meets that of several teams. */ conflicts?: Record<string, unknown>[];
 }
+/** Everything a return says about its work and that of others. */
+export const conflictsOf = (h: Pick<Handoff, "conflict" | "conflicts"> | null | undefined): Record<string, unknown>[] => [...(h?.conflict ? [h.conflict] : []), ...(h?.conflicts ?? [])];
 /** The terminal outcome of one recursive child run, as the parent observed it. */
 export interface RlmChildOutcome {
   invocationId: string; runId: string; providerId: string;
@@ -135,6 +137,8 @@ export interface Assignment {
   /** Stage 6: the id of the Assignment this one reviews; null for ordinary work (and for data saved before this field). */
   reviews: string | null;
   execution: ExpertExecution; runId: string | null; handoff: Handoff | null;
+  /** A return that was not taken yet, for something it left unsaid. Nothing but a better one replaces it: if none comes, it is the return, and says what is open. */
+  unsaid?: { handoff: Handoff; verdict?: "holds" | "fails" } | null; /** How often a return was sent back for that. */ sentBack?: number;
   /** The arrangement as it was when this objective was given, so that changing the Team does not change work under way. */
   arrangement?: { plan: Arrangement; words: string };
   /** What the person said would show it is done. These come first in `acceptance`, in the same order. */

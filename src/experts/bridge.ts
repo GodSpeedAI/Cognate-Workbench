@@ -129,7 +129,11 @@ export class ExpertCompletionBridge {
       if(result?.receipt && !handoff.artifacts.includes(result.receipt))handoff.artifacts.push(result.receipt);
       await this.experts.mutate(this.tenant,`return:${a.id}:${a.attempt}`,{runId:run.runId,status:run.status},s=>{
         const current=s.assignments[a.id]!;if(current.status==="cancelled" || current.attempt!==a.attempt)return {ok:true};
-        const finalHandoff=current.handoff ?? handoff;
+        const kept=current.handoff ? null:current.unsaid;
+        // A report that was sent back is still the report: what the run ended with instead is not.
+        if(kept?.verdict)current.verdict=kept.verdict;
+        current.unsaid=null;
+        const finalHandoff=current.handoff ?? kept?.handoff ?? handoff;
         finalHandoff.observedFailures=observedFailures;
         if(rlmChildren.length){
           finalHandoff.rlmChildren=rlmChildren;

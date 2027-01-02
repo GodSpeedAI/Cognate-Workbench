@@ -5,7 +5,7 @@ import { expect, test } from "bun:test";
 import type { Binding, Manifest } from "../src/institutions/types.ts";
 import { type ExpertTestApp, withExpertApp } from "./expert-helpers.ts";
 import { holds, step } from "./institution-fixtures.ts";
-import { type Any, crew, DAY, give, go, hear, items, loop, machine, machineHeld, mandateOf, quiet, start, terms } from "./standing-helpers.ts";
+import { type Any, crew, DAY, give, go, hear, items, loop, machine, machineHeld, mandateOf, quiet, start, terms, team as scripted } from "./standing-helpers.ts";
 
 const T = 280_000, HOUR = 3_600_000;
 const shop = (name: string, more: Partial<Manifest> = {}): Manifest => ({ ...machine(name), policies: [{ name: "Keep the shelves full" }, { name: "Keep it clean" }, { name: "Answer" }], ...more });
@@ -396,11 +396,29 @@ test("J-SENSING: a report that names what another team looks after is not taken 
     expect(await owed(l, "conflict")).toEqual([]);
 
     // What it says of the other team cannot be read: it hears that while it can still put it right, and then the matter is raised.
-    const met = await run([{ output: names }, { output: names, conflict: thinks(["case-made-up"]) }, { output: names, conflict: thinks(["case-made-up"], "nobody") }, { output: names, get conflict() { return thinks([w.saw.join(" ").match(/the one you work in is (case-[\w-]+)/g)!.at(-1)!.slice("the one you work in is ".length)]); } }]);
-    expect(met.refused).toBe(3);
+    const met = await run([{ output: names }, { output: names, conflict: thinks(["case-made-up"]) }, { output: names, get conflict() { return thinks([w.saw.join(" ").match(/the one you work in is (case-[\w-]+)/g)!.at(-1)!.slice("the one you work in is ".length)]); } }]);
+    expect(met.refused).toBe(2);
     const [ask, ...none] = await owed(l, "conflict");
     expect(none).toEqual([]);
     expect(ask).toMatchObject({ standing: "inferred", because: expect.stringContaining("60% sure") });
+
+    // It is never told off for good: what it wrote is kept, whatever it does next, and says what is open.
+    const open = expect.arrayContaining([expect.stringContaining("does not say whether its work meets theirs")]);
+    for (const answers of [[{ output: names }], [{ output: names, conflict: { ...thinks([]), subject: "" } }]]) {
+      const left = await run(answers);
+      expect(left.handoff).toMatchObject({ disposition: "result", output: names, uncertainties: open });
+      expect(left.handoff.conflict).toBeUndefined();
+    }
+    // Something else it found settles nothing about the duty it names, and what it did say is still taken up.
+    const c = await start(app, "Gamma", shop("gamma"), held), dc = await give(app, c, { ...more, title: "Gamma duty", serves: { kind: "policy", name: "Keep it clean" }, watches: on("shop/c") });
+    const evidence = [Object.keys((await l.institutions.standing.work("local")).open)[0] ?? (await go(app, "institution.read", { institutionId: a })).cases[0].caseId];
+    const other = await run([{ output: names, conflict: { ...thinks(evidence, dc), subject: "shelves" } }]);
+    expect(other).toMatchObject({ refused: 2, handoff: { uncertainties: open, conflict: { with: dc } } });
+    // Two teams at once.
+    const both = await run([{ output: `${names}, and ${dc}`, conflict: { ...thinks(evidence, dc), subject: "shelves" }, conflicts: [{ ...thinks(evidence), subject: "calls" }] }]);
+    expect(both).toMatchObject({ refused: 0, handoff: { uncertainties: [] } });
+    const raised = await Promise.all(Object.entries((await l.institutions.standing.work("local")).matters ?? {}).flatMap(([id, k]) => (k === "conflict" ? [l.institutions.standing.conflicts.read("local", id)] : [])));
+    expect(new Set(raised.map((x) => x!.between.map((p) => p.id).sort().join(" ")))).toEqual(new Set([[da, db].sort().join(" "), [da, dc].sort().join(" ")]));
   });
 }, T);
 
@@ -428,4 +446,33 @@ test("J-SENSING: an Expert that answers in words hands over the same way, and a 
     expect(await run()).toMatchObject({ disposition: "result", output: "Put right", unaffected: [db] });
     expect(asked.at(-1)).toContain('"ok":true');
   });
+}, T);
+
+test("J-SENSING: a report that was sent back is not replaced by what the Expert says instead, and a coordinator's words are read as well", async () => {
+  let db = "", how: "expert" | "coordinator" = "expert"; const lead = scripted();
+  const w = crew(() => ({})), say = (text: string) => ({ message: { role: "assistant", content: text }, toolCalls: [], finishReason: "stop" }) as unknown as Awaited<ReturnType<typeof w.responder>>;
+  await withExpertApp(async (route, request) => {
+    const names = (request.tools ?? []).map((t) => t.name), leads = names.includes("team_delegate"), last = String(request.messages.at(-1)!.content);
+    if (!names.includes("expert_return")) return w.responder(route, request);
+    if (how === "expert" && !leads && last.includes("Invocation of team.handoff failed")) return say("I could not file that.");
+    if (how === "expert" && !leads && last.includes("This is not taken yet")) return say("Sorry.");
+    if (!leads) return w.responder(route, request);
+    const reply = await lead.responder(route, request);
+    return how === "coordinator" && !reply.toolCalls.length ? say(`This changes what ${db} counts on`) : reply;
+  }, async (app) => {
+    await w.attach(app); await lead.attach(app);
+    const l = loop(app), held = [holds("Clerk", "expert", "Ann"), ...machineHeld.slice(1)], more = { ...wide, facts: always };
+    const a = await start(app, "Alpha", shop("alpha"), held), b = await start(app, "Beta", shop("beta"), held);
+    await give(app, a, { ...more, title: "Alpha duty", watches: on("shop/a") }); db = await give(app, b, { ...more, title: "Beta duty", serves: { kind: "policy", name: "Keep it clean" }, watches: on("shop/b") });
+    let n = 0;
+    const run = async () => { const before = new Set(Object.keys((await app.state()).assignments)); await hear(app, `${++n}`, {}, { type: "a" }); await l.turn(); await w.idle(app); await l.turn(); return Object.values((await app.state()).assignments).filter((x) => !before.has(x.id)); };
+    const open = [expect.stringContaining("does not say whether its work meets theirs")];
+    w.says = () => ({ output: `The real report about ${db}` });
+    const first = (await run()).find((x) => !x.execution.tools.includes("team_delegate"))!;
+    expect(first.handoff).toMatchObject({ output: `The real report about ${db}`, uncertainties: open });
+    expect(first.unsaid ?? null).toBeNull();
+    how = "coordinator"; w.says = () => ({ output: "Looked." });
+    const second = (await run()).find((x) => x.execution.tools.includes("team_delegate"))!;
+    expect(second.handoff).toMatchObject({ output: `This changes what ${db} counts on`, uncertainties: open });
+  }, { rawCoordinator: true });
 }, T);

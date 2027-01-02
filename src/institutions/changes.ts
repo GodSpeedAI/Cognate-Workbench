@@ -9,6 +9,7 @@ import { canonicalJson } from "../canonicalJson.ts";
 import { burden, type Burden } from "./burden.ts";
 import { offConcern } from "./concern.ts";
 import { compare, parseCondition } from "./conditions.ts";
+import { conflictsOf, type Handoff } from "../experts/types.ts";
 import { bindingsOf, effectsOf, holderOf, isAuthorizedDecider, reliesOf, wayOut, type Decider } from "./conflicts.ts";
 import { sha256, words } from "./manifest.ts";
 import { factsOf, type AttentionItem, type Mandate, type StandingWork, type Terms, type Watch } from "./mandates.ts";
@@ -148,12 +149,15 @@ export class Changes {
     if (canonicalJson(got.record ?? null) !== canonicalJson(c)) await this.institutions.write(tenant, changeThread(c.id), c, got.version);
   }
 
+  private async heard(tenant: string, offer: Pick<Handoff, "conflict" | "conflicts"> | undefined, by: { readonly record: Institution; readonly c: InstitutionCase; readonly step: string; readonly holder: string }): Promise<void> {
+    for (const conflict of conflictsOf(offer)) try { await this.standing.conflicts.heard(tenant, conflict, by); }
+    // It stays on the step as it was said. A model that got it wrong must not stop the case.
+    catch (error) { if (!(error instanceof Error) || error.message === "stopped") throw error; console.warn(`[standing] ${by.c.caseId}/${by.step}: a conflict was not taken up: ${error.message}`); }
+  }
   /** What an Expert's return asked for, read once however often the case is looked at. */
   async take(tenant: string, record: Institution, c: InstitutionCase, step: string): Promise<void> {
     const s = c.steps[step]!, i = record.manifest.interactions.find((x) => x.id === step)!, holder = record.revisions.find((r) => r.revision === c.revision)!.bindings.find((b) => b.role === i.performed_by)!.participant;
-    if (s.offer?.conflict) try { await this.standing.conflicts.heard(tenant, s.offer.conflict, { record, c, step, holder }); }
-    // It stays on the step as it was said. A model that got it wrong must not stop the case.
-    catch (error) { if (!(error instanceof Error) || error.message === "stopped") throw error; console.warn(`[standing] ${c.caseId}/${step}: a conflict was not taken up: ${error.message}`); }
+    await this.heard(tenant, s.offer, { record, c, step, holder });
     if (s.offer?.proposal) await this.propose(tenant, `change-${hash({ case: c.caseId, step, assignment: s.assignmentId ?? null })}`, s.offer.proposal, { record, c, step, holder });
   }
 
@@ -163,11 +167,10 @@ export class Changes {
     record: Institution,
     c: InstitutionCase,
     stage: string,
-    offer: { readonly assignmentId: string; readonly holder: string; readonly proposal?: Record<string, unknown>; readonly conflict?: Record<string, unknown> },
+    offer: { readonly assignmentId: string; readonly holder: string; readonly proposal?: Record<string, unknown>; readonly conflict?: Record<string, unknown>; readonly conflicts?: Record<string, unknown>[] },
   ): Promise<void> {
     const step = `stage:${stage}`;
-    if (offer.conflict) try { await this.standing.conflicts.heard(tenant, offer.conflict, { record, c, step, holder: offer.holder }); }
-    catch (error) { if (!(error instanceof Error) || error.message === "stopped") throw error; console.warn(`[standing] ${c.caseId}/${step}: a conflict was not taken up: ${error.message}`); }
+    await this.heard(tenant, offer, { record, c, step, holder: offer.holder });
     if (offer.proposal) await this.propose(tenant, `change-${hash({ case: c.caseId, step, assignment: offer.assignmentId })}`, offer.proposal, { record, c, step, holder: offer.holder });
   }
 

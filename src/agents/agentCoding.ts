@@ -451,6 +451,7 @@ export const EXPERT_TOOL_DEFS: ToolDefinition[] = [
         class: { type: "string", enum: ["competing-resource", "incompatible-state", "conflicting-commitment", "inconsistent-priority", "contradictory-policy", "incompatible-schedule", "downstream-effect", "broken-assumption", "local-gain-global-loss", "conflicting-obligation", "duplicate-work", "missing-owner", "authority-conflict", "unintended-change"] },
         with: { type: "string", description: "The id of the other duty or team." }, subject: { type: "string" }, because: { type: "string" }, evidence: { type: "array", items: { type: "string" }, description: "Ids of cases that show it." }, certainty: { type: "number", description: "From 0 to 1." }, position: { type: "string", enum: ["yield", "insist"], description: "Whether your team can give way." },
       }, required: ["class", "subject", "because", "evidence", "certainty"] },
+      conflicts: { type: "array", maxItems: 5, items: { type: "object" }, description: "More of the same, where your work meets that of several teams: one entry for each, with the fields of conflict." },
       unaffected: { type: "array", items: { type: "string" }, description: "Ids of other teams' duties that your output names and your work does not meet." } }, required: ["disposition", "output"], additionalProperties: false },
   },
 ];
@@ -511,7 +512,7 @@ export function toolsForExpert(execution: NonNullable<AgentCodingInput["expertEx
     .filter((tool) => allowed.has(tool.name) || (dispatcher && (DISPATCHER_TOOL_NAMES as readonly string[]).includes(tool.name)));
   // Returning this assignment is intrinsic to every Expert run and has no authority outside that
   // run's registered assignment; expose the typed outcome even on older/custom profiles.
-  const returnTool = EXPERT_TOOL_DEFS.find((tool) => tool.name === "expert_return")!, { proposal: _p, conflict: _c, unaffected: _u, ...plain } = returnTool.inputSchema.properties as Record<string, unknown>;
+  const returnTool = EXPERT_TOOL_DEFS.find((tool) => tool.name === "expert_return")!, { proposal: _p, conflict: _c, conflicts: _m, unaffected: _u, ...plain } = returnTool.inputSchema.properties as Record<string, unknown>;
   // Only a case of an organization reads what is proposed, so nobody else is offered it.
   const offered: ToolDefinition = ofAnOrganization(execution) ? returnTool : { ...returnTool, inputSchema: { ...returnTool.inputSchema, properties: plain } as ToolDefinition["inputSchema"] };
   const withReturn = [...eligible.filter((tool) => tool.name !== "expert_return"), offered];
@@ -971,12 +972,13 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
           messages.push({ role: "user", content: 'This is not an answer yet: you were asked to check work. Call expert_return with verdict "holds" or "fails", and name in output what you saw.' });
           continue;
         }
-        // Words alone are a return as well, and are taken the same way. Not from a coordinator: for it the steps say how it ended.
-        if (expertExecution && !handedOver && ofAnOrganization(expertExecution) && !expertExecution.tools.includes("team_delegate") && response.message.content?.trim() && reminded < 2 && step + 1 < maxSteps) {
+        // Words alone are a return as well, and are taken the same way.
+        refusedWords: if (expertExecution && !handedOver && ofAnOrganization(expertExecution) && !expertExecution.checks && response.message.content?.trim()) {
           try {
-            await ctx.invoke("team.handoff", { disposition: "result", output: response.message.content, evidence: [`run:${ctx.runId}`], assignmentId: expertExecution.assignmentId, requestId: `expert:${step}:said` } as unknown as Json);
+            await ctx.invoke("team.handoff", { disposition: "result", words: true, output: response.message.content, evidence: [`run:${ctx.runId}`], assignmentId: expertExecution.assignmentId, requestId: `expert:${step}:said` } as unknown as Json);
           } catch (error) {
-            reminded++;
+            // What was sent back is kept as it is, so with no step left nothing is lost.
+            if (reminded < 2 && step + 1 < maxSteps) reminded++; else break refusedWords;
             messages.push({ role: "user", content: `This is not taken yet. ${error instanceof Error ? error.message : String(error)}. Answer with expert_return.` });
             continue;
           }
