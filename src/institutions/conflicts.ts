@@ -531,21 +531,43 @@ export class Conflicts {
     }
   }
 
-  /** What an Expert said in its return. It is kept with its evidence and how sure it was, and becomes a question. It never acts. */
-  async heard(tenant: string, raw: Record<string, unknown>, by: { readonly record: Institution; readonly c: InstitutionCase; readonly step: string; readonly holder: string }): Promise<void> {
+  /** Reads what an Expert said about its work and another's. The only reader: what is refused when it returns and what is taken up afterwards are the same. */
+  private async understood(tenant: string, raw: Record<string, unknown>, by: { readonly record: Institution; readonly c: InstitutionCase }) {
     const kind = raw.class as ConflictClass, subject = words(raw.subject, "The subject", 200), because = words(raw.because, "The reason", 1_000), certainty = raw.certainty;
     if (!CLASSES.includes(kind)) throw new Error("That is no kind of conflict");
     if (typeof certainty !== "number" || !(certainty >= 0 && certainty <= 1)) throw new Error("Say how sure you are, from 0 to 1");
     const cited = [...new Set((Array.isArray(raw.evidence) ? raw.evidence : []).slice(0, 20).map(String))], real: string[] = [];
     for (const id of cited) if ((await this.institutions.read<InstitutionCase>(tenant, caseThread(id.slice(0, 100)))).record) real.push(id);
-    if (!real.length) throw new Error("It names no case on record");
+    if (!real.length) throw new Error(`It names no case on record. Put the ids of the cases that show it in evidence; the one you work in is ${by.c.caseId}`);
     const mine = by.c.origin?.kind === "mandate" ? await this.duty(tenant, by.c.origin.id) : undefined, named = raw.with === undefined ? undefined : text(raw.with, "with", 200);
     const them = named ? await this.duty(tenant, named) : undefined, team = named && !them ? (await this.institutions.read<Institution>(tenant, institutionThread(named))).record : undefined;
     const party = async (m: Mandate): Promise<Party> => ({ kind: "duty", id: m.mandateId, title: m.terms.title, institution: (await this.there(tenant, m.institutionId)).title });
     const between: Party[] = [mine ? await party(mine) : { kind: "team", id: by.record.institutionId, title: by.record.title, institution: by.record.title }, ...(them ? [await party(them)] : team ? [{ kind: "team" as const, id: team.institutionId, title: team.title, institution: team.title }] : [])];
     if (named && !them && !team) throw new Error("It names no standing responsibility and no team that is on record");
     const said: Said = { by: between[0]!.id, position: raw.position === "yield" || raw.position === "insist" ? raw.position : null, words: because, at: this.standing.iso() };
-    const f: Found = { class: kind, between, subject, because, evidence: real }, exact = await this.institutions.read<Conflict>(tenant, conflictThread(idOf(f)));
+    return { f: { class: kind, between, subject, because, evidence: real } as Found, said, them, certainty, subject, real };
+  }
+  /**
+   * Why a report cannot be taken as it stands, asked while whoever wrote it is still there to put it right. What it says about its
+   * work and another team's has to be readable, and a duty of another team that it names has to be either in `conflict` or in
+   * `unaffected`: in the words of a report alone, the other team never hears of it.
+   */
+  async unheard(tenant: string, by: { readonly record: Institution; readonly c: InstitutionCase; readonly checks: boolean }, said: { readonly words: readonly string[]; readonly conflict?: Record<string, unknown>; readonly settled: readonly string[] }): Promise<string | undefined> {
+    if (said.conflict) {
+      try { await this.understood(tenant, said.conflict, by); return undefined; }
+      catch (error) { if (!(error instanceof Error) || error.message === "stopped") throw error; return `conflict cannot be taken up: ${error.message}`; }
+    }
+    if (by.checks) return undefined; // Whoever checks repeats what it was given to check.
+    const known = new Set([...said.settled, ...(by.c.origin?.kind === "mandate" ? by.c.origin.chain : [])].map(low)), named: string[] = [];
+    for (const id of new Set(said.words.join("\n").match(/mandate-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/g) ?? [])) {
+      const m = known.has(id) || named.length === 5 ? undefined : await this.duty(tenant, id);
+      if (m?.status === "active" && m.institutionId !== by.record.institutionId && !known.has(low(m.institutionId))) named.push(`${id} (${m.terms.title}, of ${(await this.there(tenant, m.institutionId)).title})`);
+    }
+    return named.length ? `Your report names what other teams look after: ${named.join("; ")}. They do not read your report. If your work and theirs meet, say how in conflict, and they are told. If it does not, put the id in unaffected` : undefined;
+  }
+  /** What an Expert said in its return. It is kept with its evidence and how sure it was, and becomes a question. It never acts. */
+  async heard(tenant: string, raw: Record<string, unknown>, by: { readonly record: Institution; readonly c: InstitutionCase; readonly step: string; readonly holder: string }): Promise<void> {
+    const { f, said, them, certainty, subject, real } = await this.understood(tenant, raw, by), exact = await this.institutions.read<Conflict>(tenant, conflictThread(idOf(f)));
     const open = !exact.record || exact.record.status === "gone" ? await this.sameQuestion(tenant, f) : undefined, got = open ? await this.institutions.read<Conflict>(tenant, conflictThread(open)) : exact;
     if (!got.record || got.record.status === "gone") { await this.raise(tenant, f, { standing: "inferred", certainty, said }); if (them && said.position) await this.standing.tell(tenant, [them.mandateId], idOf(f)); return; }
     const c = got.record;

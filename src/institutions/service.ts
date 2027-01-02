@@ -214,6 +214,11 @@ export class InstitutionsService {
     };
     // A stage gives its steps out one after another. Each one is asked about as it goes, and goes by the terms in force then.
     this.experts.mayDispatch = async (tenant, ref) => this.standing.dispatch(tenant, ref.caseId, ref.mandateId);
+    this.experts.mayReturn = async (tenant, given) => {
+      // The work of a case carries its id. Anything else, as work done for another machine, is no case of this organization.
+      const c = (await this.read<InstitutionCase>(tenant, caseThread(given.root.replace(/-s\d+-t\d+$/, "")))).record;
+      return c ? this.standing.conflicts.unheard(tenant, { record: (await this.institution(tenant, c.institutionId)).record, c, checks: given.checks }, given) : undefined;
+    };
   }
   /** One clock for a case and for whoever looks after it, so that what is late is late for both. */
   private now(): string { return this.standing.iso(); }

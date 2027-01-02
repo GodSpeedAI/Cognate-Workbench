@@ -63,6 +63,7 @@ export interface Handoff {
   disposition: "result" | "abstained" | "declined" | "failed";
   output: string; artifacts: string[]; evidence: string[]; uncertainties: string[];
   failures: string[]; followUp: string[];
+  /** Duties of other teams that the report names and that its author says it does not meet. */ unaffected?: string[];
   /** What was named as proof in words. No record stands behind it, so it is kept and counts for nothing. */
   claims?: string[];
   observedFailures?: string[];

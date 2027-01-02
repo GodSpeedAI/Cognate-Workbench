@@ -450,7 +450,8 @@ export const EXPERT_TOOL_DEFS: ToolDefinition[] = [
       conflict: { type: "object", description: "Only when your work and another team's meet: one gets in the other's way, both are at the same work or the same cause, or one changes what the other relies on. Neither team may know of it, so say it here; in your output alone nobody else hears it. It holds nobody up; the teams can agree on it, and a person answers what they cannot.", properties: {
         class: { type: "string", enum: ["competing-resource", "incompatible-state", "conflicting-commitment", "inconsistent-priority", "contradictory-policy", "incompatible-schedule", "downstream-effect", "broken-assumption", "local-gain-global-loss", "conflicting-obligation", "duplicate-work", "missing-owner", "authority-conflict", "unintended-change"] },
         with: { type: "string", description: "The id of the other duty or team." }, subject: { type: "string" }, because: { type: "string" }, evidence: { type: "array", items: { type: "string" }, description: "Ids of cases that show it." }, certainty: { type: "number", description: "From 0 to 1." }, position: { type: "string", enum: ["yield", "insist"], description: "Whether your team can give way." },
-      }, required: ["class", "subject", "because", "evidence", "certainty"] } }, required: ["disposition", "output"], additionalProperties: false },
+      }, required: ["class", "subject", "because", "evidence", "certainty"] },
+      unaffected: { type: "array", items: { type: "string" }, description: "Ids of other teams' duties that your output names and your work does not meet." } }, required: ["disposition", "output"], additionalProperties: false },
   },
 ];
 
@@ -498,6 +499,9 @@ export function todoList(args: Record<string, unknown>): TodoItem[] | undefined 
   return todos.every((t) => typeof t?.content === "string" && typeof t.status === "string") ? todos : undefined;
 }
 
+/** Work in a case of an organization: what it finds can matter to other teams. */
+const ofAnOrganization = (execution: NonNullable<AgentCodingInput["expertExecution"]>): boolean => /^inst-[0-9a-f]{8}-team-/.test(execution.teamId ?? "");
+
 /** The dispatcher's tools are offered only while the capability runtime is on: with it off, every call to them is refused. */
 export function toolsForExpert(execution: NonNullable<AgentCodingInput["expertExecution"]>, dispatcher: boolean): readonly ToolDefinition[] {
   const allowed = new Set(execution.tools);
@@ -507,9 +511,9 @@ export function toolsForExpert(execution: NonNullable<AgentCodingInput["expertEx
     .filter((tool) => allowed.has(tool.name) || (dispatcher && (DISPATCHER_TOOL_NAMES as readonly string[]).includes(tool.name)));
   // Returning this assignment is intrinsic to every Expert run and has no authority outside that
   // run's registered assignment; expose the typed outcome even on older/custom profiles.
-  const returnTool = EXPERT_TOOL_DEFS.find((tool) => tool.name === "expert_return")!, { proposal: _p, conflict: _c, ...plain } = returnTool.inputSchema.properties as Record<string, unknown>;
+  const returnTool = EXPERT_TOOL_DEFS.find((tool) => tool.name === "expert_return")!, { proposal: _p, conflict: _c, unaffected: _u, ...plain } = returnTool.inputSchema.properties as Record<string, unknown>;
   // Only a case of an organization reads what is proposed, so nobody else is offered it.
-  const offered: ToolDefinition = /^inst-[0-9a-f]{8}-team-/.test(execution.teamId ?? "") ? returnTool : { ...returnTool, inputSchema: { ...returnTool.inputSchema, properties: plain } as ToolDefinition["inputSchema"] };
+  const offered: ToolDefinition = ofAnOrganization(execution) ? returnTool : { ...returnTool, inputSchema: { ...returnTool.inputSchema, properties: plain } as ToolDefinition["inputSchema"] };
   const withReturn = [...eligible.filter((tool) => tool.name !== "expert_return"), offered];
   return execution.rlm ? [...withReturn, RLM_TOOL_DEF] : withReturn;
 }
@@ -859,6 +863,8 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
     // after the registry CAS returns that boundary's exact receipt and ordered message batch.
     // Message text is untrusted context only: this does not alter the Assignment's tools or mode.
     /** The steps of the Team's arrangement that are open, in words, as of the last look. */
+    /** Its work is handed over. What it says after that is a closing word and replaces nothing. */
+    let handedOver = false;
     let due: string | undefined, reminded = 0;
     const consumeExpertInbox = async (boundary: string, terminal = false): Promise<boolean> => {
       if (!expertExecution?.teamId || expertExecution.liveInbox !== true) return false;
@@ -964,6 +970,16 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
           reminded++;
           messages.push({ role: "user", content: 'This is not an answer yet: you were asked to check work. Call expert_return with verdict "holds" or "fails", and name in output what you saw.' });
           continue;
+        }
+        // Words alone are a return as well, and are taken the same way. Not from a coordinator: for it the steps say how it ended.
+        if (expertExecution && !handedOver && ofAnOrganization(expertExecution) && !expertExecution.tools.includes("team_delegate") && response.message.content?.trim() && reminded < 2 && step + 1 < maxSteps) {
+          try {
+            await ctx.invoke("team.handoff", { disposition: "result", output: response.message.content, evidence: [`run:${ctx.runId}`], assignmentId: expertExecution.assignmentId, requestId: `expert:${step}:said` } as unknown as Json);
+          } catch (error) {
+            reminded++;
+            messages.push({ role: "user", content: `This is not taken yet. ${error instanceof Error ? error.message : String(error)}. Answer with expert_return.` });
+            continue;
+          }
         }
         messages.pop();
         // J-TASK-expert-provenance: an Expert Assignment's completion is its own settlement path
@@ -1240,6 +1256,7 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
             const given = begun.get(call.id);
             if (given?.error) throw given.error;
             const out = (given?.out ?? await ctx.invoke(capability, capabilityInput as unknown as Json)) as unknown as Record<string, unknown>;
+            if (call.name === "expert_return") handedOver = true;
             if (call.name === "team_delegate") {
               const assignmentId = out?.assignmentId;
               if (typeof assignmentId !== "string" || assignmentId.length === 0) {

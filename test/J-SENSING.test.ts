@@ -366,3 +366,66 @@ test("J-SENSING: what an Expert suspects is asked with how sure it is and holds 
     expect((await items(app)).filter((i) => i.kind === "conflict")).toHaveLength(1);
   });
 }, T);
+
+test("J-SENSING: a report that names what another team looks after is not taken until it says whether the two meet", async () => {
+  const w = crew(() => ({}));
+  await withExpertApp(w.responder, async (app) => {
+    await w.attach(app);
+    const l = loop(app), held = [holds("Clerk", "expert", "Ann"), ...machineHeld.slice(1)], more = { ...wide, facts: always };
+    const a = await start(app, "Alpha", shop("alpha"), held), b = await start(app, "Beta", shop("beta"), held);
+    const da = await give(app, a, { ...more, title: "Alpha duty", watches: on("shop/a") }), db = await give(app, b, { ...more, title: "Beta duty", serves: { kind: "policy", name: "Keep it clean" }, watches: on("shop/b") });
+    let n = 0;
+    /** What the Expert was told on its way, and what its team has on record afterwards. */
+    const run = async (answers: readonly Any[]) => {
+      let refused = 0, told = "";
+      w.says = (q) => { const n = (q.match(/Invocation of team\.handoff failed/g) ?? []).length; if (n > refused) { refused = n; told = q; } return answers[Math.min(n, answers.length - 1)]!; };
+      await hear(app, `${++n}`, {}, { type: "a" }); await l.turn(); await w.idle(app); await l.turn();
+      const done = Object.values((await app.state()).assignments).filter((x) => x.handoff && !x.execution.tools.includes("team_delegate")).at(-1)!;
+      return { refused, told, handoff: done.handoff as Any };
+    };
+    const names = `It changes what ${db} counts on`, thinks = (evidence: readonly string[], who = db) => ({ class: "downstream-effect", with: who, subject: "calls", because: "Fewer calls here mean more there", evidence, certainty: 0.6 });
+
+    // Its own duty, and one that is made up, are nobody else's business.
+    expect((await run([{ output: `I worked under ${da} and not under mandate-00000000-0000-4000-8000-000000000000` }])).refused).toBe(0);
+    expect(await owed(l, "conflict")).toEqual([]);
+
+    // Named and left at that: it is told, and says that the two do not meet.
+    const apart = await run([{ output: names }, { output: names, unaffected: [db] }]);
+    expect(apart).toMatchObject({ refused: 1, handoff: { output: names, unaffected: [db] } });
+    expect(apart.told).toContain("Beta duty, of Beta");
+    expect(await owed(l, "conflict")).toEqual([]);
+
+    // What it says of the other team cannot be read: it hears that while it can still put it right, and then the matter is raised.
+    const met = await run([{ output: names }, { output: names, conflict: thinks(["case-made-up"]) }, { output: names, conflict: thinks(["case-made-up"], "nobody") }, { output: names, get conflict() { return thinks([w.saw.join(" ").match(/the one you work in is (case-[\w-]+)/g)!.at(-1)!.slice("the one you work in is ".length)]); } }]);
+    expect(met.refused).toBe(3);
+    const [ask, ...none] = await owed(l, "conflict");
+    expect(none).toEqual([]);
+    expect(ask).toMatchObject({ standing: "inferred", because: expect.stringContaining("60% sure") });
+  });
+}, T);
+
+test("J-SENSING: an Expert that answers in words hands over the same way, and a closing word replaces nothing", async () => {
+  let db = "", closing = false; const asked: string[] = [];
+  const w = crew(() => ({})), say = (text: string) => ({ message: { role: "assistant", content: text }, toolCalls: [], finishReason: "stop" }) as unknown as Awaited<ReturnType<typeof w.responder>>;
+  await withExpertApp(async (route, request) => {
+    const q = JSON.stringify(request.messages), last = String(request.messages.at(-1)!.content);
+    if ((request.tools ?? []).some((t) => t.name === "team_delegate") || !(request.tools ?? []).some((t) => t.name === "expert_return")) return w.responder(route, request);
+    asked.push(last);
+    if (closing && last.includes('"ok":true')) return say("Done.");
+    if (closing || q.includes("This is not taken yet")) return w.responder(route, request);
+    return say(`It changes what ${db} counts on`);
+  }, async (app) => {
+    await w.attach(app);
+    const l = loop(app), held = [holds("Clerk", "expert", "Ann"), ...machineHeld.slice(1)], more = { ...wide, facts: always };
+    const a = await start(app, "Alpha", shop("alpha"), held), b = await start(app, "Beta", shop("beta"), held);
+    await give(app, a, { ...more, title: "Alpha duty", watches: on("shop/a") }); db = await give(app, b, { ...more, title: "Beta duty", serves: { kind: "policy", name: "Keep it clean" }, watches: on("shop/b") });
+    let n = 0;
+    const run = async () => { await hear(app, `${++n}`, {}, { type: "a" }); await l.turn(); await w.idle(app); await l.turn(); return Object.values((await app.state()).assignments).filter((x) => x.handoff && !x.execution.tools.includes("team_delegate")).at(-1)!.handoff as Any; };
+    w.says = () => ({ output: "Put right", unaffected: [db] });
+    expect(await run()).toMatchObject({ disposition: "result", output: "Put right", unaffected: [db] });
+    expect(asked.some((x) => x.includes("This is not taken yet") && x.includes("Beta duty, of Beta"))).toBe(true);
+    closing = true;
+    expect(await run()).toMatchObject({ disposition: "result", output: "Put right", unaffected: [db] });
+    expect(asked.at(-1)).toContain('"ok":true');
+  });
+}, T);

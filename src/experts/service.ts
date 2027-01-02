@@ -149,6 +149,8 @@ export class ExpertsService {
   mayStaffTeam?: (tenant: string, teamId: string) => Promise<boolean>;
   /** Whether work bound to a standing duty may still be given out, and under which of its terms. Set by the institutions. */
   mayDispatch?: (tenant: string, mandate: { readonly mandateId: string; readonly caseId: string }) => Promise<Dispatch | undefined>;
+  /** Why a return cannot be taken as it stands. `root` is the work it is part of; `settled` is what others in that work said of other teams. Set by the institutions. */
+  mayReturn?: (tenant: string, given: { readonly root: string; readonly checks: boolean; readonly words: readonly string[]; readonly conflict?: Record<string, unknown>; readonly settled: readonly string[] }) => Promise<string | undefined>;
   constructor(readonly service: RuntimeService, readonly systemCaller: Caller) {}
   async unfinished(tenant: string): Promise<boolean> { return Object.values((await this.state(tenant)).assignments).some(isUnfinished); }
   /** Work that is being stopped because access was withdrawn, so that its record says that and not that a person cancelled it. */
@@ -593,7 +595,15 @@ export class ExpertsService {
       // Only a record is evidence. An Expert never sees the names of its records, so what it says in words is kept as words:
       // the work is not lost over it, and nobody can take it for proof.
       input={...input,artifacts:artifacts.filter(made),evidence:evidence.filter(seen),failures:listed(input.failures),followUp:listed(input.followUp),
-        uncertainties:listed(input.uncertainties),claims:[...artifacts.filter(x=>!made(x)),...evidence.filter(x=>!seen(x))].map(x=>x.slice(0,1000)).slice(0,50)};
+        uncertainties:listed(input.uncertainties),unaffected:listed(input.unaffected),claims:[...artifacts.filter(x=>!made(x)),...evidence.filter(x=>!seen(x))].map(x=>x.slice(0,1000)).slice(0,50)};
+      if(this.mayReturn){
+        const all=(await this.state(ctx.tenant)).assignments,rootOf=(a: Assignment): Assignment=>{let at=a;for(let n=0;n<50 && at.parentId && all[at.parentId];n++)at=all[at.parentId]!;return at;};
+        const root=rootOf(invoking).id,others=Object.values(all).filter(a=>a.id!==invoking.id && a.handoff && rootOf(a).id===root);
+        const no=await this.mayReturn(ctx.tenant,{root,checks:!!invoking.reviews || !!invoking.execution.checks,words:[String(input.output ?? ""),...listed(input.uncertainties),...listed(input.followUp),...listed(input.claims)],
+          settled:[...listed(input.unaffected),...others.flatMap(a=>[...(a.handoff!.unaffected ?? []),...(typeof a.handoff!.conflict?.with==="string" ? [a.handoff!.conflict.with]:[])])],
+          ...(input.conflict===undefined ? {}:{conflict:offered(input.conflict,"conflict")})});
+        if(no)throw new Error(no);
+      }
     }
     let independentlyObserved=false;
     if(capability==="team.review" && input.verdict==="accept"){
@@ -831,7 +841,7 @@ export class ExpertsService {
           if (a.teamId && !state.teams[a.teamId]?.members.some(m => m.expertId === a.expertId)) throw new Error("Former Team member may not submit a handoff");
           if (!["result","abstained","declined"].includes(String(input.disposition))) throw new Error("Unknown handoff disposition");
           // Evidence references must be actual records; free-text claims remain uncertainties.
-          const h: Handoff={assignmentId:a.id,expertId:a.expertId,runId:ctx.runId!,disposition:input.disposition as Handoff["disposition"],output:text(input.output,"output"),artifacts:strings(input.artifacts,"artifacts",false),evidence:strings(input.evidence,"evidence",false),uncertainties:strings(input.uncertainties,"uncertainties",false),failures:strings(input.failures,"failures",false),followUp:strings(input.followUp,"followUp",false),...(Array.isArray(input.claims) && input.claims.length ? {claims:strings(input.claims,"claims",false)}:{}),...(input.proposal===undefined ? {}:{proposal:offered(input.proposal,"proposal")}),...(input.conflict===undefined ? {}:{conflict:offered(input.conflict,"conflict")})};
+          const h: Handoff={assignmentId:a.id,expertId:a.expertId,runId:ctx.runId!,disposition:input.disposition as Handoff["disposition"],output:text(input.output,"output"),artifacts:strings(input.artifacts,"artifacts",false),evidence:strings(input.evidence,"evidence",false),uncertainties:strings(input.uncertainties,"uncertainties",false),failures:strings(input.failures,"failures",false),followUp:strings(input.followUp,"followUp",false),...(Array.isArray(input.claims) && input.claims.length ? {claims:strings(input.claims,"claims",false)}:{}),...(input.proposal===undefined ? {}:{proposal:offered(input.proposal,"proposal")}),...(input.conflict===undefined ? {}:{conflict:offered(input.conflict,"conflict")}),...(Array.isArray(input.unaffected) && input.unaffected.length ? {unaffected:strings(input.unaffected,"unaffected",false)}:{})};
           if(a.stepId && a.reviews && h.disposition==="result"){
             if(input.verdict!=="holds" && input.verdict!=="fails")throw new Error('You were asked to check work. Add verdict "holds" or "fails"');
             a.verdict=input.verdict;
