@@ -857,3 +857,41 @@ describe("Who did a finished step stays who they were when a case goes to other 
     expect(set).toEqual(["src/institutions/service.ts: c.revision = record.revision;"]);
   });
 });
+
+describe("EVID-3: a check done by another team counts when somebody there says that it holds, not when they are finished", () => {
+  const asked = (gated: boolean): Manifest => ({ ...manifest([step("look", "Looker"), ...(gated ? [step("accept", "Lead", { kind: "settlement" as const, after: ["look"] })] : [])]), roles: [{ name: "Looker" }, ...(gated ? [{ name: "Lead" }] : [])], namespace: `looks-${gated}` });
+  const model: Manifest = { ...manifest([step("work", "Worker"), step("check", "Checker", { kind: "review", reviews: "work", after: ["work"] }), step("settle", "Settler", { kind: "settlement", after: ["check"] })]), roles: [{ name: "Worker" }, { name: "Checker" }, { name: "Settler" }], namespace: "asks-check" };
+  for (const gated of [false, true]) test(gated ? "settled there: it holds" : "nobody there can say so: it is not even asked", async () => {
+    const h = makeMemory(), person = (role: string, who: string) => ({ ...holds(role, "person", who), actorId: who.toLowerCase() });
+    const there = await startTeam(h, "Looks", asked(gated), [holds("Looker", "program", "facts.compare", "size >= 0"), ...(gated ? [person("Lead", "Kim")] : [])]);
+    const here = await startTeam(h, "Asks", model, [holds("Worker", "program", "facts.present", "shelf"), holds("Checker", "institution", there), person("Settler", "Sam")]);
+    const { caseId } = await h.cmd<{ caseId: string }>("institution.open_case", { institutionId: here, text: "Fill shelf A", facts: { shelf: "A", size: 1 } });
+    const now = async (id = caseId) => (await h.institutions.read<InstitutionCase>("local", caseThread(id))).record!;
+    if (gated) { const childId = (await now()).runs["1"]!.childId!; await h.cmd("institution.decide", { institutionId: there, caseId: childId, interaction: "accept", decision: "done", expectedDigest: decisionDigest(await now(childId), "accept") }, "kim"); await h.cmd("institution.advance", { institutionId: here, caseId }); }
+    expect((await now()).steps.check).toMatchObject(gated ? { status: "done", verdict: "holds" } : { status: "failed", note: expect.stringContaining("no step there checks or settles anything") });
+    expect((await now()).status).toBe(gated ? "waiting" : "stopped");
+  });
+
+  test("what a team says about its case: finished is one thing, that it holds another; and a settlement is handed on no more easily than a check", async () => {
+    const h = makeMemory(), said = async (gated: boolean) => {
+      const id = await startTeam(h, `Says ${gated}`, { ...asked(gated), namespace: `says-${gated}` }, [holds("Looker", "program", "facts.present", "shelf"), ...(gated ? [holds("Lead", "program", "facts.compare", "size >= 0")] : [])]);
+      const { caseId } = await h.cmd<{ caseId: string }>("institution.open_case", { institutionId: id, text: "Look", facts: { shelf: "A", size: 1 } }), { record } = await h.institutions.read<InstitutionCase>("local", caseThread(caseId));
+      return { id, answer: await h.institutions.returned("local", record!) };
+    };
+    const only = await said(false), settledThere = await said(true);
+    expect([only.answer.status, only.answer.holds, settledThere.answer.status, settledThere.answer.holds]).toEqual(["done", undefined, "done", true]);
+    const gives: Manifest = { ...manifest([step("work", "Worker"), step("settle", "Settler", { kind: "settlement", after: ["work"] })]), roles: [{ name: "Worker" }, { name: "Settler" }], namespace: "gives-settling" };
+    const here = await startTeam(h, "Gives", gives, [{ ...holds("Worker", "person", "Ana"), actorId: "ana" }, holds("Settler", "institution", only.id)]), { caseId } = await h.cmd<{ caseId: string }>("institution.open_case", { institutionId: here, text: "Do", facts: { shelf: "A" } }), now = async () => (await h.institutions.read<InstitutionCase>("local", caseThread(caseId))).record!;
+    await h.cmd("institution.decide", { institutionId: here, caseId, interaction: "work", decision: "done", expectedDigest: decisionDigest(await now(), "work") }, "ana");
+    expect(await now()).toMatchObject({ status: "stopped", steps: { settle: { status: "failed" } } });
+  });
+});
+
+test("ORCH-3: who led a case cannot decide in it after handing the lead on themselves", async () => {
+  const h = makeMemory(), m: Manifest = { ...manifest([step("work", "Lead"), step("settle", "Gate", { kind: "settlement", after: ["work"] })]), roles: [{ name: "Lead" }, { name: "Gate" }], namespace: "led" };
+  const id = await startTeam(h, "Led", m, [{ ...holds("Lead", "person", "Ana"), actorId: "ana" }, holds("Gate", "program", "facts.present", "shelf")], "ana"), { caseId } = await h.cmd<{ caseId: string }>("institution.open_case", { institutionId: id, text: "Do", facts: { shelf: "A" } });
+  await h.cmd("institution.rebind", { institutionId: id, expectedRevision: 1, role: "Lead", binding: holds("Lead", "person", "Kim"), openCases: "move" }, "ana");
+  const expectedDigest = decisionDigest((await h.institutions.read<InstitutionCase>("local", caseThread(caseId))).record!, "work"), say = (who: string) => h.cmd("institution.decide", { institutionId: id, caseId, interaction: "work", decision: "done", expectedDigest }, who);
+  await expect(say("ana")).rejects.toThrow("not authorized");
+  await say("kim");
+});

@@ -296,12 +296,15 @@ test("J-SENSING: a worker and the lead are replaced half way; the case goes on f
     const [mara] = await owed(l, "step");
     await rebind("Manager", holds("Manager", "person", "Nia"));
     await expect(reply(l, mara!, "done")).rejects.toThrow("changed");
+    // Nor may the account that had the role answer for the new holder, until it is said that Nia signs in with it.
+    await expect(reply(l, (await owed(l, "step"))[0]!, "done")).rejects.toThrow("which account the new holder signs in with");
+    await rebind("Manager", holds("Manager", "person", "Nia", "", "operator"));
     const [nia] = await owed(l, "step");
     expect(nia!.who.holder).toBe("Nia");
     await reply(l, nia!, "done");
     expect((await cases(app, id))[0]!.status).toBe("done");
     // The next holder is a team, and its own limit counts from now on.
-    const slow = await start(app, "Slow", ungated("slow"), machineHeld); await go(app, "resource.set", { resource: `team:${slow}`, amount: 0, why: "Full" });
+    const slow = await start(app, "Slow", ungated("slow"), [...machineHeld.filter((b) => b.role !== "Manager"), holds("Manager", "person", "Zoe", "", "zoe")]); await go(app, "resource.set", { resource: `team:${slow}`, amount: 0, why: "Full" });
     await rebind("Miller", holds("Miller", "institution", slow));
     await go(app, "institution.open_case", { institutionId: id, facts: always, text: "Again" });
     expect([(await cases(app, slow)).length, stepOf((await cases(app, id))[1]!, "grind").note]).toEqual([0, "Slow has no room for grind now"]);

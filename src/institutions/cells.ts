@@ -48,6 +48,8 @@ const KEY = "institutions:cell-key", FRESH_MS = 5 * 60_000, MAX_BODY = 512 * 102
 const SOON_MS = 1_500;
 /** A yes counts for this long after SEA-Forge gave it. Whatever has not begun by then is asked about again. */
 export const FRESH_YES_MS = 5 * 60_000;
+/** What starts a step has to have been decided just before. Longer than one question is waited for, and no longer than it has to be. SEA-Forge is on this machine, so both read one clock. */
+const START_YES_MS = 10_000;
 /** What another cell offered is used for this long after it was heard. */
 const OFFER_MS = 5 * 60_000;
 /** A cell that has not asked for this long has lost what was held for it. */
@@ -125,7 +127,7 @@ interface Key { readonly cellId: string; readonly publicKey: string; readonly si
 export class Cells {
   #key: Promise<Key> | undefined;
   /** What the other cells said last. Lost at a restart, and then simply asked for again. */
-  readonly #said = new Map<string, { said: Said; next: number; wait: number; asking: boolean; shape: string; at: number }>();
+  readonly #said = new Map<string, { said: Said; next: number; wait: number; asking: boolean; shape: string; at: number ; /** Why it waits, as this machine saw it. What decides goes by this, never by the words of the other one. */ why?: "unreached" | "took-nothing" | undefined}>();
   /** What SEA-Forge has answered and nobody has read yet. It is read once: a second look gets a second answer. */
   readonly #asked = new Map<string, { readonly q: Question; said?: Ruling | { readonly spent: true }; busy: boolean; next: number; wait: number; note: string; at: number }>();
   readonly #offers = new Map<string, { offer: Offer | null; at: number; tried: number }>();
@@ -329,7 +331,7 @@ export class Cells {
     }
   }
   private async turnOf(id: string, slot: Slot): Promise<number> { return Math.max(slot.turn ?? 1, (await this.records()).turns?.[id] ?? 1); }
-  private fresh(at: string): boolean { return this.now() - Date.parse(at) <= FRESH_YES_MS; }
+  private fresh(at: string, within = FRESH_YES_MS): boolean { return this.now() - Date.parse(at) <= within; }
   /**
    * One question, with one answer however often it is asked. SEA-Forge is waited for only a moment; then the work waits, says so,
    * and the next turn looks again. No answer is never a yes. What it wants a person to decide is kept until somebody has.
@@ -363,7 +365,7 @@ export class Cells {
     }
     if ("refused" in said) { await forget(); return said; }
     if (mustBeFresh && hadCachedSaid) { await forget(); return { stale: true }; }
-    if (!this.fresh(said.allowed.at)) { await forget(); return { stale: true }; }
+    if (!this.fresh(said.allowed.at, mustBeFresh ? START_YES_MS : FRESH_YES_MS)) { await forget(); return { stale: true }; }
     await forget();
     return { allowed: { ...said.allowed, question: q } };
   }
@@ -463,16 +465,21 @@ export class Cells {
   /** Why nothing goes to that cell any more, when that is so. */
   async left(participant: string): Promise<string | undefined> { return (await this.host(participant)) ? undefined : LEFT; }
   /** Asked before anything about this work leaves, each time, until the other cell has it on record. */
-  async maySend(participant: string, ask: Ask, step: string, since: string, slot: Slot, about: Omit<About, "asks">, asker?: string): ReturnType<Cells["use"]> {
+  async maySend(participant: string, ask: Ask, step: string, since: string, slot: Slot, about: Omit<About, "asks">, asker?: string): Promise<Awaited<ReturnType<Cells["use"]>> & { readonly unused?: true }> {
     const host = await this.host(participant), me = await this.key();
     if (!host) return { refused: LEFT };
     if (host.expiresAt <= this.iso()) return { refused: `The permission to ask ${host.name} ran out on ${host.expiresAt.slice(0, 10)}. Renew it to go on` };
     const request = requestOf(ask as unknown as Input), expected = sentExpected(request, host.cellId);
     const criterion = buildEvaluationCriterion({ caseId: about.caseId ?? "", operation: "cell.work.send", revision: 1, expected, committedAt: since });
     const inFlight = this.#said.get(said(participant, ask.requestId));
-    const retryTransmission = slot.held !== undefined && (!inFlight || (!inFlight.asking && this.now() >= inFlight.next && "waiting" in inFlight.said && inFlight.said.waiting.includes("cannot be reached")));
+    // Each time it goes out the other cell may begin with it, whatever it said before: every one rests on a yes of that moment. What a
+    // person allowed counts for as long as any yes does. Nobody is asked the same each minute only because the other cell is full.
+    const byPerson = slot.held?.operationId.endsWith("-approved") === true;
+    const retryTransmission = slot.held !== undefined && (!inFlight || (!inFlight.asking && this.now() >= inFlight.next && "waiting" in inFlight.said && (!byPerson || inFlight.why === "unreached")));
     const said_ = await this.use(slot, question("cell.work.send", `cell:${host.cellId}`, me.cellId, [host.cellId, ask.requestId, request], since, { request, case: about.caseId ?? "", step, ...(host.permission ? { permission: host.permission } : {}), expires: host.expiresAt, expects: criterion.expected_digest, criterion_id: criterion.criterion_id, criterion_revision: criterion.revision, criterion_digest: criterionDigest(criterion), ...(asker ? { for_cell: asker } : {}), ...(ask.originPermission ? { origin_permission: ask.originPermission } : {}) }), { ...about, asks: `May this be given to ${host.name}, on another machine?` }, { fresh: retryTransmission || !inFlight });
-    return "allowed" in said_ ? { allowed: slot.held = { ...said_.allowed, expected, criterion } } : said_;
+    // It said that it took nothing, so what was held until now was never used.
+    const unused = inFlight !== undefined && !inFlight.asking && inFlight.why === "took-nothing";
+    return "allowed" in said_ ? { allowed: slot.held = { ...said_.allowed, expected, criterion }, ...(unused ? { unused } : {}) } : said_;
   }
   /** Never waits for the network: it says what is known, and asks again in the background when it is time to. */
   async ask(participant: string, ask: Ask, sent: Held, childId?: string): Promise<Said> {
@@ -491,7 +498,7 @@ export class Cells {
         // The longer nothing changes, the less often it is asked.
         at.wait = shape === at.shape ? Math.min(at.wait * 2, 60_000) : 1_000;
         // Unless it was told meanwhile that the work was given up: that is the last word.
-        if (this.#said.get(key) === at) { at.said = said; at.shape = shape; }
+        if (this.#said.get(key) === at) { at.said = said; at.shape = shape; at.why = !got ? "unreached" : got.answer.ok !== true && got.answer.later === true ? "took-nothing" : undefined; }
         at.next = this.now() + at.wait; at.asking = false;
       });
     }
@@ -939,7 +946,7 @@ function readAnswer(a: Input, receipt: Signed, name: string, wanted: Wanted): Sa
   const wrong = status === "done" ? wrongReferences(a, wanted) : undefined;
   if (wrong) return { refused: `the answer from ${name} cannot be accepted: ${wrong}`, receipt };
   return {
-    childId: wanted.caseId, status: status as Returned["status"], reason: String(a.reason ?? "").slice(0, 600), output: String(a.output ?? "").slice(0, 4_000), tokens: Number.isSafeInteger(a.tokens) && (a.tokens as number) > 0 ? (a.tokens as number) : 0,
+    childId: wanted.caseId, status: status as Returned["status"], ...(status === "done" && a.holds === true ? { holds: true as const } : {}), reason: String(a.reason ?? "").slice(0, 600), output: String(a.output ?? "").slice(0, 4_000), tokens: Number.isSafeInteger(a.tokens) && (a.tokens as number) > 0 ? (a.tokens as number) : 0,
     workers: Array.isArray(workers)
       ? workers
           .filter((w): w is string => typeof w === "string")
