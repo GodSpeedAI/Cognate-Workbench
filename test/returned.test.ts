@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { added, found, saidOf, withOpen, wordsOf } from "../src/experts/returned.ts";
-import { conflictsOf, type Handoff } from "../src/experts/types.ts";
+import { added, found, raisedIn, saidOf, withOpen, wordsOf, workersOf } from "../src/experts/returned.ts";
+import { conflictsOf, type Assignment, type Handoff } from "../src/experts/types.ts";
 
 /** Returns as they may come, in any order and however poor. The same seed gives the same ones. */
 function returns(seed: number): Handoff[] {
@@ -69,4 +69,23 @@ test("no other code puts one report in the place of another", async () => {
   const bridge = (await Bun.file("src/experts/bridge.ts").text()).match(/const finalHandoff(?:: Handoff)?=[^;]{0,40}/g)!;
   expect(bridge.every((x) => x.replace(": Handoff", "").startsWith("const finalHandoff=current.handoff ?? "))).toBe(true);
   expect(bridge).toHaveLength(2);
+});
+
+test("whoever is asked what others raised, and whoever takes it up, read the same list, and nobody who worked on it is missing", () => {
+  for (let seed = 1; seed <= 500; seed++) {
+    const all: Record<string, Assignment> = {}, parts = ["look", "check"];
+    // A part may be done several times, under any try of the lead, and whoever does it may have asked others.
+    returns(seed).concat(returns(seed + 1_000), returns(seed + 2_000)).forEach((handoff, n) => {
+      const parent = n ? Math.floor((seed * 7 + n * 13) % n) : null;
+      all[`a${n}`] = { id: `a${n}`, parentId: parent === null ? null : `a${parent}`, parentAttempt: 1 + (n % 2), attempt: 1, handoff, ...(n % 3 ? { stepId: `r${n}/${parts[n % 2]}` } : {}) } as unknown as Assignment;
+    });
+    all.other = { id: "other", parentId: null, handoff: { conflict: { with: "elsewhere" } } } as unknown as Assignment;
+    const taken = [...raisedIn(all, "a0", parts).values()].flatMap(conflictsOf).map((x) => JSON.stringify(x));
+    for (const id of Object.keys(all).filter((x) => x !== "other")) {
+      const list = workersOf(all, id);
+      expect(list).toHaveLength(Object.keys(all).length - 1);
+      for (const c of list.flatMap((x) => conflictsOf(x.handoff))) expect(taken).toContain(JSON.stringify(c));
+    }
+    expect(taken).not.toContain(JSON.stringify({ with: "elsewhere" }));
+  }
 });

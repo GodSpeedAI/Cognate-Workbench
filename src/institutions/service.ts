@@ -10,7 +10,8 @@ import { canonicalJson } from "../canonicalJson.ts";
 import { progress, partsIn, isGroup, type Arrangement, type Part } from "../experts/arrangement.ts";
 import { json, text } from "../experts/state.ts";
 import { stepsGiven, type ExpertsService } from "../experts/service.ts";
-import { conflictsOf, isUnfinished, type Assignment, type ExpertState, type Handoff } from "../experts/types.ts";
+import { raisedIn } from "../experts/returned.ts";
+import { isUnfinished, type Assignment, type ExpertState } from "../experts/types.ts";
 import { createRuntimeMutex } from "../workbench/runtimeMutex.ts";
 import { INSTITUTION_CAPABILITY_ANCHORS } from "../../domain/index.ts";
 import { compare, parseCondition } from "./conditions.ts";
@@ -199,8 +200,6 @@ const childOf = (requestId: string): string => `case-${short(requestId)}${short(
 /** What another team says about the case it was given. */
 export interface Returned { readonly status: InstitutionCase["status"] | "closed"; readonly reason: string; readonly output: string; readonly tokens: number; readonly workers: readonly string[]; readonly childId: string; readonly receipt?: unknown; /** Somebody there checked or settled it, and said that it holds. Work that is only finished says nothing about that. */ readonly holds?: true; /** Absent when the other side did not say. */ readonly settlement?: CaseSettlementState }
 
-/** What a return says about its work and that of other teams, as it is kept with the step. */
-const said = (h: Handoff): Pick<Handoff, "conflict" | "conflicts"> => ({ ...(h.conflict ? { conflict: h.conflict } : {}), ...(h.conflicts ? { conflicts: h.conflicts } : {}) });
 export class InstitutionsService {
   readonly #queue = createRuntimeMutex();
   /** Mandates, what is open, and the answers a person owes. Set once by whoever makes both. */
@@ -1262,19 +1261,20 @@ export class InstitutionsService {
     const checkers = new Set(checkersIn(item.arrangement!));
     const over = !isUnfinished(root);
     const why = root.handoff?.failures[0];
-    if (run && over && root.handoff && (root.handoff.proposal || conflictsOf(root.handoff).length)) {
+    const raised = raisedIn(state.assignments, rootId, Object.keys(item.parts!));
+    if (run && over && (root.handoff?.proposal || raised.has(""))) {
       run.offer = {
         assignmentId: root.id,
         holder: state.experts[root.expertId]?.name ?? root.expertId,
-        ...(root.handoff.proposal ? { proposal: root.handoff.proposal } : {}),
-        ...said(root.handoff),
+        ...(root.handoff?.proposal ? { proposal: root.handoff.proposal } : {}),
+        ...raised.get(""),
       };
     }
     for (const [part, id] of Object.entries(item.parts!)) {
       const a = given.findLast((x) => x.stepId?.split("/").at(-1) === part);
       if (!a) { c.steps[id] = { ...c.steps[id]!, status: over ? "failed" : "pending" }; continue; }
       // A check is done only when it said the work holds.
-      const ok = a.handoff?.disposition === "result" && (checkers.has(part) ? a.verdict === "holds" : a.verdict !== "fails") && !!a.handoff.output?.trim(), offer = a.handoff && (a.handoff.proposal || conflictsOf(a.handoff).length) ? { ...(a.handoff.proposal ? { proposal: a.handoff.proposal } : {}), ...said(a.handoff) } : undefined;
+      const ok = a.handoff?.disposition === "result" && (checkers.has(part) ? a.verdict === "holds" : a.verdict !== "fails") && !!a.handoff.output?.trim(), offer = a.handoff?.proposal || raised.has(part) ? { ...(a.handoff?.proposal ? { proposal: a.handoff.proposal } : {}), ...raised.get(part) } : undefined;
       c.steps[id] = {
         ...c.steps[id]!, status: isUnfinished(a) || (ok && !over) ? "working" : ok ? "done" : "failed", assignmentId: a.id,
         output: (a.handoff?.output ?? "").slice(0, MAX_OUTPUT), verdict: a.verdict ?? null, ...(offer ? { offer } : {}), ...(await this.timing(tenant, a)),

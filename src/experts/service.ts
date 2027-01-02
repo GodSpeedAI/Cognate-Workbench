@@ -15,7 +15,7 @@ import type { ModelMessage } from "@godspeedai/cognate-capabilities";
 import { EXPERT_CAPABILITY_ANCHORS } from "../../domain/index.ts";
 import { parseExpertBudget, type ExpertModelBudget } from "./economics.ts";
 import { decodeExpertCursor, encodeExpertCursor, EXPERT_PAGE_DEFAULT, pageExpertRows, selectConversationPage } from "./pagination.ts";
-import { ASKED, QUESTION, added, found, saidOf, withOpen, wordsOf, type Unsaid } from "./returned.ts";
+import { ASKED, QUESTION, added, found, saidOf, withOpen, wordsOf, workersOf, type Unsaid } from "./returned.ts";
 import { EXPERT_AGENT, EXPERT_TOOLS, conflictsOf, isUnfinished, type Assignment, type Conversation, type Dispatch, type Expert, type ExpertExecution, type ExpertMemory, type ExpertMessage, type ExpertState, type ExpertTool, type Handoff, type Team, isAgentToAgentMessage } from "./types.ts";
 import { ServiceError } from "@godspeedai/cognate-runtime-api";
 import { assertTeamInvariant, fingerprint, integer, json, mutateExperts, readExperts, readExpertsScope, readExpertRoot, restoreExperts, seedExperts, text, tools } from "./state.ts";
@@ -594,8 +594,7 @@ export class ExpertsService {
       input={...input,artifacts:artifacts.filter(made),evidence:evidence.filter(seen),failures:listed(input.failures),followUp:listed(input.followUp),
         uncertainties:listed(input.uncertainties),unaffected:listed(input.unaffected),claims:[...artifacts.filter(x=>!made(x)),...evidence.filter(x=>!seen(x))].map(x=>x.slice(0,1000)).slice(0,50)};
       if(this.mayReturn){
-        const all=(await this.state(ctx.tenant)).assignments,rootOf=(a: Assignment): Assignment=>{let at=a;for(let n=0;n<50 && at.parentId && all[at.parentId];n++)at=all[at.parentId]!;return at;};
-        const root=rootOf(invoking).id,others=Object.values(all).filter(a=>a.id!==invoking.id && a.handoff && rootOf(a).id===root);
+        const workers=workersOf((await this.state(ctx.tenant)).assignments,invoking.id),root=workers.find(a=>!a.parentId)?.id ?? invoking.id,others=workers.filter(a=>a.id!==invoking.id);
         // Of everything this run has said, not only of its last words.
         const before=invoking.handoff?.runId===ctx.runId ? invoking.handoff:null;
         unsaid=await this.mayReturn(ctx.tenant,{root,checks:!!invoking.reviews || !!invoking.execution.checks,

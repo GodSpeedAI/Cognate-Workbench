@@ -1,7 +1,7 @@
 // What an Expert returns is taken as it is and stays. Whatever the same run returns later is added to it. This is the only
 // place where two returns meet, and it takes nothing away: `test/returned.test.ts` holds it to that for any order of returns.
 import { canonicalJson } from "../canonicalJson.ts";
-import { conflictsOf, type Handoff } from "./types.ts";
+import { conflictsOf, type Assignment, type Handoff } from "./types.ts";
 
 /** What a return left open about other teams. `tell` is for whoever can still say it, `notes` are for whoever reads the report. */
 export interface Unsaid { readonly tell: string; readonly notes: readonly string[] }
@@ -58,4 +58,27 @@ export function found(how: Handoff["disposition"], before: "holds" | "fails" | u
   if (how !== "result") return undefined;
   if (before === "holds" || said === "holds") return "holds";
   throw new Error('You were asked to check work. Add verdict "holds" or "fails"');
+}
+
+/** Everybody who worked on one piece of work, at any depth and in every try. Nobody who returned something is left out. */
+export function workersOf(all: Readonly<Record<string, Assignment>>, id: string): Assignment[] {
+  let root = id;
+  for (const seen = new Set([id]); ; seen.add(root)) { const up = all[root]?.parentId; if (!up || !all[up] || seen.has(up)) break; root = up; }
+  const ids = new Set([root]);
+  for (const at of ids) for (const a of Object.values(all)) if (a.parentId === at) ids.add(a.id);
+  return [...ids].flatMap((x) => all[x] ?? []);
+}
+type Raised = Pick<Handoff, "conflict" | "conflicts">;
+/**
+ * Every conflict anybody who worked on it raised: under the step it was given for, or else under the lead (`""`). Whoever is asked what
+ * is open is asked with the same list (`workersOf`), so what counts as raised there is always taken up here.
+ */
+export function raisedIn(all: Readonly<Record<string, Assignment>>, root: string, parts: readonly string[]): Map<string, Raised> {
+  const by = new Map<string, Record<string, unknown>[]>();
+  for (const a of workersOf(all, root)) {
+    const part = a.parentId === root ? a.stepId?.split("/").at(-1) : undefined, at = part !== undefined && parts.includes(part) ? part : "";
+    const had = by.get(at) ?? [], seen = new Set(had.map((x) => canonicalJson(x)));
+    by.set(at, [...had, ...conflictsOf(a.handoff).filter((x) => !seen.has(canonicalJson(x)))]);
+  }
+  return new Map([...by].flatMap(([at, [conflict, ...conflicts]]) => (conflict ? [[at, { conflict, ...(conflicts.length ? { conflicts } : {}) }] as const] : [])));
 }

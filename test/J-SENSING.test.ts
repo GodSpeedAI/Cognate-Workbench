@@ -495,3 +495,20 @@ test("J-SENSING: nothing an Expert says after its report replaces it, and a coor
     expect(third.handoff!.uncertainties).toEqual(open);
   }, { rawCoordinator: true });
 }, T);
+
+test("J-SENSING: what an Expert raised is taken up also when its step was done again and the second answer no longer says it", async () => {
+  let db = "", old = "", looked = 0, checked = 0, checks = false;
+  const w = crew(() => checks
+    ? { output: "Checked.", verdict: checked === 1 ? "fails" : "holds" }
+    : looked === 1 ? { output: "First.", conflict: { class: "downstream-effect", with: db, subject: "calls", because: "Fewer calls here mean more there", evidence: [old], certainty: 0.6 } } : { output: "Second." });
+  await withExpertApp(async (route, request) => { checks = JSON.stringify(request).includes("You check that work"); if (!request.messages.some((m) => m.role === "tool")) { if (checks) checked++; else looked++; } return w.responder(route, request); }, async (app) => {
+    await w.attach(app);
+    const l = loop(app), twice = shop("alpha", { interactions: [step("look", "Clerk"), step("check", "Checker", { kind: "review", reviews: "look", after: ["look"] }), step("settle", "Gate", { kind: "settlement", after: ["check"] })], roles: [{ name: "Clerk" }, { name: "Checker" }, { name: "Gate" }, { name: "Manager" }] as Manifest["roles"] });
+    const a = await start(app, "Alpha", twice, [holds("Clerk", "expert", "Ann"), holds("Checker", "expert", "Bob"), ...machineHeld.slice(1)]), b = await start(app, "Beta", shop("beta"), machineHeld);
+    old = (await go(app, "institution.open_case", { institutionId: b, facts: always, text: "x" })).caseId;
+    await give(app, a, { ...wide, facts: always, title: "Alpha duty", watches: on("shop/a") }); db = await give(app, b, { ...wide, facts: always, title: "Beta duty", serves: { kind: "policy", name: "Keep it clean" }, watches: on("shop/b") });
+    await hear(app, "1", {}, { type: "a" }); await l.turn(); await w.idle(app); await l.turn();
+    expect([looked, checked]).toEqual([2, 2]);
+    expect((await owed(l, "conflict")).map((x) => x.standing)).toEqual(["inferred"]);
+  });
+}, T);
