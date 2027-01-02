@@ -43,6 +43,21 @@ All runs execute `events = 30` legitimate events + `30` interleaved unauthorized
 
 \*`3000-on-scenarios-rel` includes the 5 stress/recovery scenarios in `separateCosts.authority` (`calls: 1646`, `errors: 1` from the single injected degradation failure, `adminR: 1.02`). The historical `caller-wait CPU ms` / `admin` ratio columns in the table above reflect Bun `process.cpuUsage()` elapsed while waiting on `decide()`, not isolated `sea-forge-server` CPU; the updated harness reports `serverProcCpuMs` via `/proc/<pid>/stat` (or `null` when unavailable) and closes workload authority counters before redelivery/scenarios. Similarly, `Max Endpoint RSS MB` is the maximum of start/end phase RSS samples, not a continuous OS high-water mark. All runs recorded `humanInterventions: 0`, `otherErrors: 0`, `admitted: 0`, `casesCreated: 0` for mixed unauthorized traffic. `seaForgeStorageBytes` (`SF MB`) was added to the harness after the earlier `3/30/300/3000` runs and is recorded directly on `30-on-rel-seeded` (`9.99 MB`) and `30000-on-rel` (`13.67 MB`).
 
+### Producing evidence and settling, apart from SEA-Forge (2027-01-01)
+
+30 cases each, with SEA-Forge 0.15.0 as released and without it. Here the work itself is measured: the step that keeps the evidence and the step that settles, each while it runs. The table above measures the checks made afterwards.
+
+| Participants | SEA-Forge | Decisions: number / p50 ms / p95 ms / server CPU ms | Producing evidence: p50 ms / p95 ms / CPU ms | Settling: p50 ms / p95 ms / CPU ms |
+| ---: | :---: | --- | --- | --- |
+| 30 | on | 630 / 3.23 / 5.83 / 1840 | 0.024 / 0.114 / 0.40 | 0.017 / 0.145 / 0.93 |
+| 30 | off | none | 0.025 / 0.035 / 0.35 | 0.017 / 0.041 / 0.49 |
+| 300 | on | 630 / 3.40 / 6.05 / 2000 | 0.026 / 0.154 / 0.62 | 0.015 / 0.023 / 0.67 |
+| 300 | off | none | 0.029 / 0.089 / 0.51 | 0.016 / 0.065 / 0.54 |
+| 3000 | on | 630 / 3.21 / 6.26 / 1990 | 0.025 / 0.050 / 0.46 | 0.016 / 0.125 / 3.03 |
+| 3000 | off | none | 0.027 / 0.080 / 0.46 | 0.015 / 0.053 / 0.49 |
+
+Nearly all of the cost is in the decisions. Both steps are fixed programs that compare facts, so these are the costs of the machinery; a person or a model that checks something takes its own time. CPU is added up over all 30 cases, and at these sizes one pause of the process shows in it.
+
 ## `SCALE-3`: Stress & Recovery Scenarios at 3,000 Participants (`3000-on-scenarios-rel`, Real Release `sea-forge-server`)
 
 | Scenario | Outcome (`eventLedger.ok`) | Missing / Duplicated | Recovery / Drain / Reconcile ms | Notes |

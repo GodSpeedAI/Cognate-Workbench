@@ -34,7 +34,7 @@ test("context release: only a plain yes lets a request leave, and the authority 
     await released(buildProvider(near.route, secrets), near.route, contextRelease({ worldRef: world, authority: { decide: (o) => { asked.push(o); return { disposition: "allow", reason: "" }; } } }), sender).generate(request);
     expect(near.got).toHaveLength(1);
     expect(JSON.parse(near.got[0]!).messages).toEqual([{ role: "user", content: "Read the plan" }]);
-    expect(JSON.stringify(asked)).toContain(releaseResource("workspace", near.route.baseURL));
+    expect(JSON.stringify(asked)).toContain(releaseResource("workspace", near.route.baseURL, "m"));
     expect(JSON.stringify(asked)).not.toContain("Read the plan");
   } finally { near.stop(); }
 });
@@ -42,14 +42,14 @@ test("context release: only a plain yes lets a request leave, and the authority 
 const BIN = process.env.SEA_FORGE_SERVER_BIN, DF = process.env.WB_DOMAINFORGE_BIN ?? Bun.which("domainforge");
 const live = process.env.COGNATE_REQUIRE_SEA_STACK === "1" || (BIN && DF) ? test : test.skip;
 live("context release: a real SEA-Forge refuses the provider its policy does not name, and nothing reaches it", async () => {
-  const root = await mkdtemp(join(tmpdir(), "wb-rel-")), socket = join(root, "s.sock"), yes = provider(), no = provider();
+  const root = await mkdtemp(join(tmpdir(), "wb-rel-")), socket = join(root, "s.sock"), yes = provider(), no = provider(), bridge = provider();
   let server: ReturnType<typeof Bun.spawn> | undefined;
   try {
     await mkdir(join(root, "worlds"));
     await copyFile(join(import.meta.dir, "../.sea/interaction/interaction-model.sea"), join(root, "worlds/interaction-model.sea"));
     const said = Bun.spawnSync([DF!, "envelope", "--emit", "cep", "--world-name", "workbench", "interaction-model.sea"], { cwd: join(root, "worlds") });
     const worldRef = JSON.parse(said.stdout.toString()).scope.world_ref as string, uid = process.getuid!();
-    await writeFile(join(root, "policy.yaml"), `version: "0.1"\nrules:\n  - { name: near-provider, verdict: allow, actor_role: service, operation_kind: cognate_capability, resources: ["${releaseResource("workspace", yes.route.baseURL)}"] }\n`);
+    await writeFile(join(root, "policy.yaml"), `version: "0.1"\nrules:\n  - { name: near-provider, verdict: allow, actor_role: service, operation_kind: cognate_capability, resources: ["${releaseResource("workspace", yes.route.baseURL, "m")}", "${releaseResource("workspace", bridge.route.baseURL, "allowed/model")}"] }\n`);
     await writeFile(join(root, "server.yaml"), JSON.stringify({ socket_path: socket, root, identity: { bindings: [{ uid, actor_id: "cognate-service", roles: ["service"] }, { actor_id: "operator", roles: ["operator"] }] }, gateway: { uid, actor: "cognate-service", delegable_actors: ["operator"] }, cep_authority: { enabled: true, policy: "policy.yaml", worlds: [{ name: "workbench", base: "worlds", entry: "interaction-model.sea", files: ["interaction-model.sea"] }] } }));
     server = Bun.spawn([BIN!], { env: { ...process.env, SEA_FORGE_ROOT: root, SEA_FORGE_SOCKET: socket }, stdout: "ignore", stderr: "ignore" });
     for (let n = 0; n < 200 && !existsSync(socket); n++) await Bun.sleep(50);
@@ -59,15 +59,21 @@ live("context release: a real SEA-Forge refuses the provider its policy does not
     await expect(released(buildProvider(no.route, secrets), no.route, release, sender).generate(request)).rejects.toThrow("does not allow workspace material");
     // The same provider, another kind of material: a rule covers what it names and nothing else.
     await expect(released(buildProvider(yes.route, secrets), yes.route, release, { ...sender, material: "selection" }).generate(request)).rejects.toThrow("does not allow selection material");
+    // One address on this machine that passes on to several providers: a yes for one of them is none for the others, nor for the address.
+    const behind = (model: string) => { const route = { ...bridge.route, model }; return released(buildProvider(route, secrets), route, release, sender).generate(request); };
+    await behind("allowed/model");
+    expect(bridge.got).toHaveLength(1);
+    for (const model of ["other/model", "m"]) await expect(behind(model)).rejects.toThrow("does not allow workspace material");
+    expect(bridge.got).toHaveLength(1);
     server.kill(); await server.exited;
     await expect(released(buildProvider(yes.route, secrets), yes.route, release, sender).generate(request)).rejects.toThrow("gave no answer");
     expect([yes.got.length, no.got.length]).toEqual([1, 0]);
-  } finally { server?.kill(); yes.stop(); no.stop(); await rm(root, { recursive: true, force: true }); }
+  } finally { server?.kill(); yes.stop(); no.stop(); bridge.stop(); await rm(root, { recursive: true, force: true }); }
 }, 30_000);
 test("an address without encryption is another place, except on this machine", () => {
-  expect(releaseResource("workspace", "https://api.example.com/v1")).toBe("context.send:workspace:api.example.com");
-  expect(releaseResource("workspace", "http://api.example.com/v1")).toBe("context.send:workspace:http:api.example.com");
-  expect(releaseResource("workspace", "http://127.0.0.1:8080/v1")).toBe("context.send:workspace:127.0.0.1:8080");
+  expect(releaseResource("workspace", "https://api.example.com/v1", "m")).toBe("context.send:workspace:api.example.com");
+  expect(releaseResource("workspace", "http://api.example.com/v1", "m")).toBe("context.send:workspace:http:api.example.com");
+  expect(releaseResource("workspace", "http://127.0.0.1:8080/v1", "m")).toBe("context.send:workspace:127.0.0.1:8080");
 });
 test("the digest covers everything that is sent, not only the messages", async () => {
   const seen: unknown[] = [], release = contextRelease({ worldRef: "w", authority: { decide: (o: never) => { seen.push((o as { claims: { content: string } }).claims.content); return { disposition: "allow" } as never; } } });

@@ -13,10 +13,14 @@ export interface Sender { readonly material: Material; readonly actor: Principal
 export interface ReleaseAuthority { readonly authority: { decide(operation: GovernedOperation, worldRef: string): Promise<GovernanceDecision> | GovernanceDecision }; readonly worldRef: string | undefined }
 export type Release = (route: { readonly providerId: string; readonly baseURL: string; readonly model: string }, content: unknown, sender: Sender) => Promise<void>;
 
-/** An address outside this machine that is not encrypted is another place than the encrypted one of the same name: `http:api.example.com`. */
-export function releaseResource(material: Material, baseURL: string): string {
-  const { protocol, host, hostname } = new URL(baseURL), open = protocol !== "https:" && !/^(localhost|127\.\d+\.\d+\.\d+|\[::1\])$/.test(hostname);
-  return `context.send:${material}:${open ? protocol : ""}${host}`;
+/**
+ * An address outside this machine that is not encrypted is another place than the encrypted one of the same name: `http:api.example.com`.
+ * An address on this machine, or one without encryption, may belong to a bridge or a local gateway, which is not where the material
+ * ends up. The model tells such a one which provider to use, so that provider is named too: `127.0.0.1:3199/openrouter`.
+ */
+export function releaseResource(material: Material, baseURL: string, model: string): string {
+  const { protocol, host, hostname } = new URL(baseURL), here = /^(localhost|127\.\d+\.\d+\.\d+|\[::1\])$/.test(hostname), plain = protocol !== "https:";
+  return `context.send:${material}:${plain && !here ? protocol : ""}${host}${(plain || here) && model.includes("/") ? `/${model.slice(0, model.indexOf("/"))}` : ""}`;
 }
 
 export class ContextNotReleasedError extends Error {
@@ -35,7 +39,7 @@ export function contextRelease(options: ReleaseAuthority | undefined): Release {
     if (!worldRef) throw new ContextNotReleasedError(host, "no governed world is configured, so SEA-Forge cannot be asked");
     const decision = await (async () => options.authority.decide({
       kind: "capability",
-      request: { operation: "invoke", actor: sender.actor, tenant: sender.tenant, scopeId: sender.runId, capability: { id: releaseResource(sender.material, route.baseURL), version: "1.0.0" }, providerId: "workbench-model-door", correlationId: sender.runId },
+      request: { operation: "invoke", actor: sender.actor, tenant: sender.tenant, scopeId: sender.runId, capability: { id: releaseResource(sender.material, route.baseURL, route.model), version: "1.0.0" }, providerId: "workbench-model-door", correlationId: sender.runId },
       claims: { provider: route.providerId.slice(0, 200), model: route.model.slice(0, 200), content: `sha256:${createHash("sha256").update(sent).digest("hex")}`, characters: sent.length },
     }, worldRef))().catch((e: unknown) => { throw new ContextNotReleasedError(host, `SEA-Forge could not be asked (${e instanceof Error ? e.message : String(e)})`); });
     // Only a plain yes. An approval asked for here would wait inside a model call, so a rule that wants one is a no.

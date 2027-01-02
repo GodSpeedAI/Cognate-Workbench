@@ -9,7 +9,6 @@ import { mandateBookedTokens, type BillingState } from "../src/experts/billing.t
 import { isAgentToAgentMessage, partitionConversationMessages } from "../src/experts/service.ts";
 import type { ExpertMessage } from "../src/experts/types.ts";
 import {
-  evaluateNonNumericSensing,
   matchEventWatch,
   senseEventKey,
   signalDedupKey,
@@ -24,6 +23,10 @@ import {
 } from "../src/institutions/service.ts";
 import { caseSettlementState } from "../src/domain/workStates.ts";
 import type { Institution, InstitutionCase } from "../src/institutions/types.ts";
+import type { ExpertTestApp } from "./expert-helpers.ts";
+import { DAY, makeInMemoryInstitutions } from "./in-memory-institutions.ts";
+import { holds, step } from "./institution-fixtures.ts";
+import { give, go, machine, machineHeld, office, start } from "./standing-helpers.ts";
 import { ConversationTranscriptView } from "../src/ui/experts/ExpertsTeamsPanel.tsx";
 
 function memoryHarness(clockStart = Date.parse("2026-12-28T10:00:00.000Z")) {
@@ -218,50 +221,35 @@ describe("NERV-2 deterministic: chain depth boundary, spending ceiling accountin
   });
 });
 
-describe("NERV-3 deterministic: missed commitment, expired authority, and exhausted resource sensing + deduplication", () => {
-  test("senses each of the three non-numeric conditions once and deduplicates repeated evaluations", () => {
-    const nowIso = "2026-12-28T12:00:00.000Z";
-    const heard = new Set<string>();
-
-    // Before threshold: nothing fires
-    const before = evaluateNonNumericSensing({
-      nowIso,
-      heardKeys: heard,
-      commitment: { caseId: "c-1", step: "ship", startedAt: "2026-12-28T11:50:00.000Z", withinMinutes: 30, status: "working" },
-      authority: { mandateId: "m-1", expiresAt: "2026-12-28T13:00:00.000Z", status: "active" },
-      resource: { mandateId: "m-1", resource: "tokens", used: 500, allowed: 1000 },
-    });
-    expect(before).toEqual([]);
-
-    // First evaluation past all three thresholds -> emits all 3 with duplicate: false
-    const first = evaluateNonNumericSensing({
-      nowIso,
-      heardKeys: heard,
-      commitment: { caseId: "c-1", step: "ship", startedAt: "2026-12-28T11:00:00.000Z", withinMinutes: 30, status: "working" },
-      authority: { mandateId: "m-1", expiresAt: "2026-12-28T11:59:00.000Z", status: "active" },
-      resource: { mandateId: "m-1", resource: "tokens", used: 1000, allowed: 1000 },
-    });
-    expect(first.map((f) => [f.type, f.duplicate])).toEqual([
-      ["commitment.missed", false],
-      ["authority.expired", false],
-      ["resource.exhausted", false],
-    ]);
-    expect(first[0]!.key).toBe(senseEventKey("commitment.missed", { case: "c-1", step: "ship", startedAt: "2026-12-28T11:00:00.000Z" }));
-
-    // Mark heard, re-evaluate -> all three are deduplicated (duplicate: true), never opening a second case
-    for (const f of first) heard.add(f.key);
-    const second = evaluateNonNumericSensing({
-      nowIso,
-      heardKeys: heard,
-      commitment: { caseId: "c-1", step: "ship", startedAt: "2026-12-28T11:00:00.000Z", withinMinutes: 30, status: "working" },
-      authority: { mandateId: "m-1", expiresAt: "2026-12-28T11:59:00.000Z", status: "active" },
-      resource: { mandateId: "m-1", resource: "tokens", used: 1200, allowed: 1000 },
-    });
-    expect(second.map((f) => [f.type, f.duplicate])).toEqual([
-      ["commitment.missed", true],
-      ["authority.expired", true],
-      ["resource.exhausted", true],
-    ]);
+describe("NERV-3 deterministic: a missed commitment, a permission that ran out and a resource used up are noticed once each", () => {
+  const world = async () => {
+    const h = makeInMemoryInstitutions(), app = { workspaceId: "ws-1", client: { invoke: (c: string, i: Record<string, unknown>) => h.cmd(c, i) } } as unknown as ExpertTestApp;
+    const told = async (type: string) => [...h.threads.values()].map((t) => t.state).flatMap((s) => Object.values(s)).concat([...h.threads.values()].map((t) => t.state)).filter((v) => (v as { type?: string } | null)?.type === type && typeof (v as { key?: unknown }).key === "string").length;
+    const looks = async (times: number) => { for (let n = 0; n < times; n++) await h.turn(); };
+    return { h, app, told, looks };
+  };
+  test("a step not done in its time: not before, then once, however often anybody looks", async () => {
+    const { h, app, told, looks } = await world();
+    const id = await start(app, "Late", { ...office("late"), interactions: [step("ship", "Manager", { within_minutes: 30 })], roles: [{ name: "Manager" }] }, [holds("Manager", "person", "Mara", "", "operator")]);
+    await go(app, "institution.open_case", { institutionId: id, text: "Ship it", facts: {} });
+    h.now += 29 * 60_000; await looks(2); expect(await told("commitment.missed")).toBe(0);
+    h.now += 2 * 60_000; await looks(3); expect(await told("commitment.missed")).toBe(1);
+    h.now += DAY; await looks(2); expect(await told("commitment.missed")).toBe(1);
+  });
+  test("a duty whose permission ran out: not before, then once", async () => {
+    const { h, app, told, looks } = await world(), id = await start(app, "Ends", machine("ends"), machineHeld);
+    await give(app, id, { expiresAt: new Date(h.now + DAY).toISOString() });
+    h.now += DAY - 60_000; await looks(2); expect(await told("authority.expired")).toBe(0);
+    h.now += 2 * 60_000; await looks(3); expect(await told("authority.expired")).toBe(1);
+  });
+  test("a resource with nothing left: not while it suffices, then once", async () => {
+    const { app, told, looks } = await world(), id = await start(app, "Uses", machine("uses"), machineHeld);
+    await go(app, "resource.set", { resource: "bench", amount: 2, why: "Two" });
+    await give(app, id, { claims: [{ resource: "bench", amount: 2 }], limits: { open: 3, perDay: 9 } });
+    const event = (eventId: string) => go(app, "mandate.observe", { source: "shop", type: "shelf.empty", eventId, facts: { shelf: "A", stock: 1 } });
+    await looks(2); expect(await told("resource.exhausted")).toBe(0);
+    await go(app, "resource.set", { resource: "bench", amount: 1, why: "One broke" });
+    await event("e-1"); await looks(3); expect(await told("resource.exhausted")).toBe(1);
   });
 });
 

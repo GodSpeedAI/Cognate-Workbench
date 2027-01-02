@@ -41,6 +41,8 @@ export function makeInMemoryInstitutions(initialNow = BASE_TIME) {
   return {
     institutions,
     store,
+    /** All that is on record, for a test to count. */
+    threads,
     get standing() { return institutions.standing; },
     get now() { return now; },
     set now(v: number) { now = v; },
@@ -50,7 +52,7 @@ export function makeInMemoryInstitutions(initialNow = BASE_TIME) {
 }
 
 /** The same services in the shape the standing helpers drive an app through. */
-export function inMemoryApp(): ExpertTestApp {
+export function inMemoryApp(): ExpertTestApp & { readonly memory: ReturnType<typeof makeInMemoryInstitutions> } {
   const h = makeInMemoryInstitutions(Date.now());
-  return { workspaceId: "ws-1", client: { invoke: (capability: string, input: Record<string, unknown>) => h.cmd(capability, input) }, app: { runtime: { service: h.store } } } as unknown as ExpertTestApp;
+  return { memory: h, workspaceId: "ws-1", client: { invoke: (capability: string, input: Record<string, unknown>) => h.cmd(capability, input) }, app: { runtime: { service: h.store } } } as unknown as ReturnType<typeof inMemoryApp>;
 }

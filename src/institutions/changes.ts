@@ -66,8 +66,8 @@ export interface Change {
   readonly target?: { readonly id: string; readonly title: string }; readonly to?: { readonly id: string; readonly title: string }; terms?: Input;
   readonly reason: string; readonly shows: string; evidence: CaseRef[]; answers: Answers | null; digest: string; readonly at: string;
   status: "proposed" | "refused" | "waiting" | "approved" | "declined" | "applied" | "withdrawn";
-  /** What the answers led to: nothing, one case in another team or in this one, or the change itself. */
-  outcome: "none" | "case-there" | "case-here" | "change"; because: string; decidedBy: Decider | null;
+  /** What the answers led to: a team that has it already, no standing duty as single cases cost less, one case in another team or in this one, or the change itself. `none`: it came to no answer. */
+  outcome: "none" | "covered" | "single-cases" | "case-there" | "case-here" | "change"; because: string; decidedBy: Decider | null;
   settled?: { readonly by: string; readonly at: string; readonly note: string }; effect?: { readonly caseId?: string; readonly institutionId?: string; readonly mandateId?: string };
   /** How many of the cases it cites its new condition would have started all the same. Not there when it changes no condition, or when a case does not say. */
   still?: { readonly cases: number; readonly of: number };
@@ -259,14 +259,14 @@ export class Changes {
       return { ...done, status: "refused", outcome: "none", because: asked.how === "declined" ? `A person said no to this. It is not asked again before ${asked.until.slice(0, 10)}` : "This was proposed already and waits for an answer" };
     }
     // 4. The five answers govern the outcome.
-    if (answers.coveredBy.value) return { ...done, status: "refused", outcome: "none", because: answers.coveredBy.because };
+    if (answers.coveredBy.value) return { ...done, status: "refused", outcome: "covered", because: answers.coveredBy.because };
     if (c.kind === "duty.new") {
       if (answers.teamsAble.value.length) return { ...done, outcome: "case-there", status: "waiting", because: answers.teamsAble.because, decidedBy: answers.needsAuthority.value };
       if (answers.temporaryEnough.value) {
         const free = answers.needsAuthority.value === null;
         return { ...done, outcome: "case-here", status: free ? "approved" : "waiting", ...(free && own ? { under: own.mandateId } : {}), because: answers.temporaryEnough.because, decidedBy: answers.needsAuthority.value };
       }
-      if (!answers.standingCheaper.value) return { ...done, status: "refused", outcome: "none", because: answers.standingCheaper.because };
+      if (!answers.standingCheaper.value) return { ...done, status: "refused", outcome: "single-cases", because: answers.standingCheaper.because };
     }
     const free = answers.needsAuthority.value === null;
     return { ...done, outcome: "change", status: free ? "approved" : "waiting", ...(free && own ? { under: own.mandateId } : {}), because: answers.needsAuthority.because, decidedBy: answers.needsAuthority.value };
@@ -361,6 +361,9 @@ export class Changes {
       case "capability.need": {
         const role = words(terms.role, "The role", 100), b = bindingsOf(mine).find((x) => x.role === role);
         if (!b) throw new Error(`${mine.title} has no role called ${role}`);
+        const named = terms.binding as { substrate?: unknown; participant?: unknown } | undefined;
+        // A team that is named has to be there. One on another machine is looked for when it is asked.
+        if (named?.substrate === "institution" && !String(named.participant).startsWith("cell:")) await team(String(named.participant));
         if (terms.binding) return { ...c, target: { id: mine.institutionId, title: mine.title }, version: mine.revision, terms: { role, binding: this.institutions.fits(mine, { ...(terms.binding as object), role }).find((x) => x.role === role) as unknown as Input }, base: sha256({ revision: mine.revision, status: mine.status }) };
         const fit = await this.institutions.fit(tenant, mine, role);
         return { ...c, target: { id: mine.institutionId, title: mine.title }, version: mine.revision, terms: { role, binding: fit.binding as unknown as Input, chosen: fit.because }, base: sha256({ revision: mine.revision, status: mine.status }) };

@@ -10,6 +10,7 @@ import { compare, parseCondition } from "../src/institutions/conditions.ts";
 import { readBindings, readManifest } from "../src/institutions/manifest.ts";
 import { compilePlan } from "../src/institutions/plan.ts";
 import type { Facts } from "../src/institutions/types.ts";
+import { inMemoryApp } from "./in-memory-institutions.ts";
 
 const PIN = "da12b9934240467a7b288f2fe26530e4c030b6c985494b180ad2a35368a82b8a"; // The same value stands in every repository's test.
 const file = (name: string): string => readFileSync(join(import.meta.dir, "fixtures/institution-conformance", name), "utf8");
@@ -76,4 +77,33 @@ describe("the shared organization, as Workbench reads it", () => {
       for (const s of readings.steps) for (const before of s.waits_for) expect(order.indexOf(before)).toBeLessThan(order.indexOf(s.id));
     }
   });
+});
+
+describe("TWIN-1: Workbench reads the model itself", () => {
+  // What the DomainForge 0.25.1 program gives for this text: `domainforge project --format institution --world-name my-org organization.sea out`.
+  const world_ref = "world:my-org@sha256:54e2f71db8848639b395bb1e6eea00839c9168b4b8489db8db3533dc863c7912";
+  const raw = { ...JSON.parse(file("institution.json")), world_ref }, text = file("organization.sea"), propose = (model?: unknown, manifest: unknown = raw) =>
+    inMemoryApp().memory.institutions.command("institution.propose", { title: "Shared", manifest, bindings: bindings(readings.holders.find((h) => h.refused === null)!.holds), ...(model === undefined ? {} : { model }) }, { tenant: "local", actor: { id: "operator", kind: "user" } } as never) as Promise<{ worldRef: string; modelRead: boolean }>;
+  test("it works out the same digest from the text as the one who sent it", async () => {
+    expect(await propose({ file: "organization.sea", text })).toMatchObject({ worldRef: world_ref, modelRead: true });
+    expect(await propose()).toMatchObject({ modelRead: false }); // and it is never said that it was read when it was not
+  });
+  // Workbench starts itself to read a model, so each program that is built from here has to answer, and do nothing else.
+  const entries = [...new Set(readFileSync(join(import.meta.dir, "../scripts/package.ts"), "utf8").match(/(?<=")src\/[a-z]+\.ts(?=")/g))];
+  test("every program that is built answers what a model is", async () => {
+    expect(entries).toContain("src/desktop.ts"); expect(entries).toContain("src/cli.ts");
+    for (const entry of entries) {
+      const child = Bun.spawn([process.execPath, join(import.meta.dir, "..", entry), "model-world"], { stdin: new Blob([JSON.stringify({ name: "my-org", file: "organization.sea", text })]), stdout: "pipe", stderr: "pipe", timeout: 30_000, env: { PATH: process.env.PATH, HOME: "/nonexistent" } });
+      expect([entry, JSON.parse(await new Response(child.stdout).text()), await child.exited]).toEqual([entry, { worldRef: world_ref }, 0]);
+    }
+  }, 90_000);
+  test("another model, a model that does not hold, and a made-up digest are refused", async () => {
+    await expect(propose({ file: "organization.sea", text: `${text}\nEntity "One more"\n` })).rejects.toThrow("another one than it names");
+    await expect(propose({ file: "organization.sea", text: "Entity Entity {" })).rejects.toThrow("DomainForge does not accept");
+    await expect(propose({ file: "organization.sea", text }, { ...raw, world_ref: raw.world_ref.replace(/.{4}$/, "0000") })).rejects.toThrow("another one than it names");
+    // Brackets this deep end the process that reads them. It is not the one Workbench runs in.
+    const deep = `@namespace "x"\n@version "0.1.0"\n@owner "x"\nEntity "A"\nPolicy p as: ${"(".repeat(20_000)}1${")".repeat(20_000)} = 1\n`;
+    await expect(propose({ file: "organization.sea", text: deep })).rejects.toThrow(/could not read the model|does not accept/);
+    for (const file of ["../organization.sea", "organization.txt"]) await expect(propose({ file, text })).rejects.toThrow("cannot be read here");
+  }, 90_000);
 });

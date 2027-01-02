@@ -3,6 +3,7 @@
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { Cells, LOST_MS, wrongReferences } from "../src/institutions/cells.ts";
+import { heldOf } from "../src/institutions/mandates.ts";
 import { sha256 } from "../src/institutions/manifest.ts";
 import { schemaFor, sqlitePathFor } from "../src/store.ts";
 import { withExpertApp } from "./expert-helpers.ts";
@@ -548,3 +549,52 @@ test("J-CELL-BOUNDARY: the same team, in the same model, does work on two machin
     }, { cellPort: 0, workAuthority: seaForgeBook("plant2").port });
   });
 }, 150_000);
+
+test("J-CELL-BOUNDARY: FED-11 a case lost before whoever asked ever heard that it was taken on is told of when it asks again, and is not begun anew", async () => {
+  await host(async ({ plant, supplier, invite, turn }) => {
+    const a = await handmade("shop").join((await invite()).code); // No address of its own: nobody can call it back.
+    await a.ask("r1"); // Its answer never arrives, so the asker knows no case by name.
+    await eraseCaseRecord(plant, (await casesOf(plant, supplier))[0]!.caseId);
+    const lost = { ok: false, refused: "it took this on and lost its record of the case" };
+    expect(await a.ask("r1")).toMatchObject(lost); // before this machine noticed by itself
+    await plant.restart(); await turn();
+    await until(async () => JSON.stringify((await loop(plant).institutions.read<Any>("local", "institutions:cells")).record!.guests).includes('"lost":["r1"]'), turn);
+    a.to.url = `http://127.0.0.1:${plant.app.cellPort}`;
+    const again = await a.ask("r1");
+    expect(again).toMatchObject(lost); expect(again.later).not.toBe(true);
+    expect(await casesOf(plant, supplier)).toEqual([]);
+    expect((await a.ask("r2")).status).toBe("waiting");
+  });
+}, 90_000);
+
+test("J-CELL-BOUNDARY: FED-12 finished work holds nothing while its settlement is awaited, and a new permission hides nothing from the one-day rule", async () => {
+  for (const status of ["running", "waiting"] as const) expect(heldOf({ open: { c: { status, claims: [{ resource: "van", amount: 1 }] } } } as never).get("van")).toBe(1);
+  for (const status of ["done", "stopped"] as const) expect(heldOf({ open: { c: { status, settlement: "pending", claims: [{ resource: "van", amount: 1 }] } } } as never).get("van")).toBeUndefined();
+  await host(async ({ plant, book, invite }) => {
+    await go(plant, "resource.set", { resource: "van", amount: 1, why: "One van" });
+    const cell = handmade("a"), old = await cell.join((await invite({ name: "A", uses: [{ resource: "van", amount: 1 }] })).code);
+    expect((await old.ask("r1")).status).toBe("waiting");
+    await cell.join((await invite({ name: "A again" })).code); // Nothing is set aside under this one.
+    const b = await handmade("b").join((await invite({ name: "B", uses: [{ resource: "van", amount: 1 }] })).code);
+    expect(await b.ask("r1")).toMatchObject({ later: true, refused: "van is all in use" });
+    const l = loop(plant); l.institutions.cells = new Cells(l.institutions, { get: async () => undefined, put: async () => {}, delete: async () => {} }, "local", book.port, () => l.clock.now);
+    l.clock.now = Date.now() + LOST_MS + 60_000; await l.institutions.cells!.turn(); await l.institutions.cells!.stop();
+    expect(heldOf((await l.institutions.read<Any>("local", "institutions:work")).record as never).get("van")).toBeUndefined();
+  });
+}, 90_000);
+
+test("J-CELL-BOUNDARY: FED-13 a permission that ran out on both machines and is renewed: the same team, as it was, goes on", async () => {
+  await two(async ({ shop, plant, guest, mine, turn }) => {
+    const before = (await loop(shop).institutions.institution("local", mine)).record, past = new Date(Date.now() - 1_000).toISOString();
+    for (const [app, kind] of [[plant, "guests"], [shop, "hosts"]] as const) { const { institutions } = loop(app), got = await institutions.read<Any>("local", "institutions:cells"); for (const x of Object.values<Any>(got.record![kind])) x.expiresAt = past; await institutions.write("local", "institutions:cells", got.record, got.version); }
+    await fill(shop, mine, "X"); await turn();
+    await until(async () => /ran out/.test(JSON.stringify(await casesOf(shop, mine))), turn);
+    expect(await items(plant)).toEqual([]);
+    await go(plant, "cell.renew", { id: guest, expiresAt: new Date(Date.now() + DAY).toISOString() });
+    await until(async () => { const h = Object.values<Any>((await loop(shop).institutions.read<Any>("local", "institutions:cells")).record!.hosts)[0]; await go(shop, "cell.list", {}).catch(() => {}); return h!.expiresAt > new Date().toISOString(); }, turn);
+    await fill(shop, mine, "Y");
+    await until(async () => (await items(plant)).some((i) => i.title.includes("Y")), turn);
+    const after = (await loop(shop).institutions.institution("local", mine)).record;
+    expect([after.revision, after.manifest, after.worldRef]).toEqual([before.revision, before.manifest, before.worldRef]);
+  });
+}, 90_000);

@@ -27,7 +27,7 @@ interface Envelope { readonly v: 1; readonly from: string; readonly to: string; 
 export interface Signed { readonly envelope: Envelope; readonly signature: string }
 interface Limits { readonly open: number; readonly perDay: number }
 /** A cell that may ask us. `uses` is what each case for it takes up of the things there is only so much of. `url`: where to tell it something, when it said. */
-interface Guest { readonly id: string; name: string; cellId: string | null; publicKey: string | null; readonly secretDigest: string; readonly joinBy: string; readonly institutionId: string; readonly workspaceId: string; limits: Limits; readonly uses?: readonly Claim[]; expiresAt: string; readonly by: string; status: "invited" | "active" | "withdrawn"; opened: { day: string; count: number }; url?: string; heard?: string; /** What it gave up before it came here. */ dropped?: string[]; /** The permission that took the place of this one when it had run out. */ next?: string }
+interface Guest { readonly id: string; name: string; cellId: string | null; publicKey: string | null; readonly secretDigest: string; readonly joinBy: string; readonly institutionId: string; readonly workspaceId: string; limits: Limits; readonly uses?: readonly Claim[]; expiresAt: string; readonly by: string; status: "invited" | "active" | "withdrawn"; opened: { day: string; count: number }; url?: string; heard?: string; /** What it gave up before it came here. */ /** Requests whose case was lost here. */ lost?: string[]; dropped?: string[]; /** The permission that took the place of this one when it had run out. */ next?: string }
 /** A cell we may ask. `permission` is the name the other side knows it by: one cell may let us ask several of its teams. */
 interface Host { readonly cellId: string; readonly permission?: string; readonly name: string; readonly url: string; readonly publicKey: string; readonly institution: string; readonly worldRef: string; expiresAt: string; readonly by: string; status: "active" | "left"; /** The model its SEA-Forge has said it decides under, the latest last. */ worlds?: string[]; /** The pinned Ed25519 ledger signing key of the other cell's SEA-Forge. */ ledgerTrust?: LedgerTrust }
 /** A question SEA-Forge wants a person to answer. */
@@ -50,10 +50,14 @@ const SOON_MS = 1_500;
 export const FRESH_YES_MS = 5 * 60_000;
 /** What starts a step has to have been decided just before. Longer than one question is waited for, and no longer than it has to be. SEA-Forge is on this machine, so both read one clock. */
 const START_YES_MS = 10_000;
+/** With SEA-Forge switched off new work is refused. What was taken on before stands still: nothing of it starts, and it goes on when SEA-Forge is back. */
+const STANDS = "Nothing more is started: SEA-Forge, which decides about work between machines, is switched off here";
 /** What another cell offered is used for this long after it was heard. */
 const OFFER_MS = 5 * 60_000;
 /** A cell that has not asked for this long has lost what was held for it. */
 export const LOST_MS = 24 * 3_600_000;
+/** So many lost cases of one cell are remembered by name. */
+const MAX_LOST = 200;
 const HEARD_MS = 10 * 60_000, PER_MINUTE = 600, TELL_MS = 7 * 86_400_000;
 const ULID = /^[0-9A-HJKMNP-TV-Z]{26}$/, WORLD = /^world:[^\s@]+@sha256:[0-9a-f]{64}$/;
 const OFF = "Work for other machines needs SEA-Forge to decide about it and RealityTrace to check how it ended. Neither is switched on here. Set COGNATE_GOVERNANCE=sea-forge and the COGNATE_REALITYTRACE_ settings, as the page Connect two machines describes, and start Workbench again";
@@ -135,6 +139,7 @@ export class Cells {
   /** What is being settled or told, and when what did not work is tried again. */
   readonly #jobs = new Map<string, { busy?: Promise<void>; next: number; wait: number }>();
   readonly #up: number; #idle = false; #stopped = false;
+  #swept = 0;
   /** Without `authority` nothing is sent and nothing is accepted. One machine by itself does not need it. */
   constructor(readonly institutions: InstitutionsService, readonly secrets: SecretStore, readonly tenant: string, readonly authority: WorkAuthority | undefined, readonly now: () => number = Date.now, readonly send: typeof fetch = fetch) { this.#up = now(); }
   async stop(): Promise<void> { this.#stopped = true; await Promise.race([Promise.allSettled([...this.#jobs.values()].map((j) => j.busy)), Bun.sleep(3_000)]); }
@@ -338,7 +343,7 @@ export class Cells {
    */
   private async leave(asked: Question, turn: number, about: About, mustBeFresh = false, waitMs = SOON_MS): Promise<{ readonly allowed: Held } | { readonly refused: string } | { readonly waiting: string } | { readonly stale: true; readonly backoff?: number }> {
     const port = this.authority;
-    if (!port) return { waiting: "Waiting: SEA-Forge, which decides about work between machines, is switched off here" };
+    if (!port) return { waiting: STANDS };
     const q: Question = turn === 1 ? asked : { ...asked, id: `${asked.id}-${turn}` }, wait = (await this.records()).waits?.[q.id], before = wait?.q ?? this.#asked.get(q.id)?.q;
     const forget = async () => { this.#asked.delete(q.id); if (wait) await this.change((r) => { delete r.waits![q.id]; }); };
     // Asked before with something else in it. A yes to that is no yes to this.
@@ -468,6 +473,8 @@ export class Cells {
   async maySend(participant: string, ask: Ask, step: string, since: string, slot: Slot, about: Omit<About, "asks">, asker?: string): Promise<Awaited<ReturnType<Cells["use"]>> & { readonly unused?: true }> {
     const host = await this.host(participant), me = await this.key();
     if (!host) return { refused: LEFT };
+    // What was sent before may be under way there already. Anything else has not begun, and nobody will decide about it.
+    if (!this.authority && !slot.held) return { refused: OFF };
     if (host.expiresAt <= this.iso()) return { refused: `The permission to ask ${host.name} ran out on ${host.expiresAt.slice(0, 10)}. Renew it to go on` };
     const request = requestOf(ask as unknown as Input), expected = sentExpected(request, host.cellId);
     const criterion = buildEvaluationCriterion({ caseId: about.caseId ?? "", operation: "cell.work.send", revision: 1, expected, committedAt: since });
@@ -485,7 +492,7 @@ export class Cells {
   async ask(participant: string, ask: Ask, sent: Held, childId?: string): Promise<Said> {
     const host = await this.host(participant), key = said(participant, ask.requestId);
     if (!host) return { refused: LEFT };
-    if (!this.authority) return { waiting: "Waiting: SEA-Forge, which decides about work between machines, is switched off here" };
+    if (!this.authority) return { waiting: STANDS };
     // Whether a permission that ran out still covers this is for the other cell to say: it knows what it had accepted in time.
     const at = this.#said.get(key) ?? { said: { waiting: `Asked ${host.name}` } as Said, next: 0, wait: 1_000, asking: false, shape: "", at: 0 };
     this.#said.set(key, at); at.at = this.now();
@@ -544,8 +551,11 @@ export class Cells {
     const r = await this.records(), since = this.iso();
     const guest = open.cell && open.requestId ? permissionOf(r, open.permission, open.cell, open.institutionId) : undefined;
     const remotes = open.remote ?? [];
-    if (!guest?.url && !remotes.length) return;
+    if (!guest && !remotes.length) return;
     await this.change((x) => {
+      // Kept whether or not that cell can be told: when it asks again, perhaps never having heard that this was taken on, it is told then.
+      const theirs = guest && x.guests[guest.id];
+      if (theirs && !theirs.lost?.includes(open.requestId!)) theirs.lost = [...(theirs.lost ?? []), open.requestId!].slice(-MAX_LOST);
       const owed = (x.owed ??= {});
       if (guest?.url && open.requestId) owed[`tell ${caseId}`] ??= { tell: { guest: guest.id, body: { requestId: open.requestId, childId: caseId, reason: "The cell working on this lost its record of the case" } }, since };
       for (const rem of remotes) owed[`tell ${rem.requestId}`] ??= { tell: { host: rem.host, body: { requestId: rem.requestId, reason: "The cell that asked for this lost its record of the case" } }, since };
@@ -560,7 +570,7 @@ export class Cells {
     // What nobody has asked after for an hour is forgotten here. It is on record where it matters, and is asked for again.
     for (const kept of [this.#asked, this.#said] as Map<string, { at: number; busy?: boolean; asking?: boolean }>[]) for (const [key, x] of kept) if (!x.busy && !x.asking && this.now() - x.at > 3_600_000) kept.delete(key);
     for (const [cell, met] of this.#met) if (met.minute < Math.floor(this.now() / 60_000)) this.#met.delete(cell);
-    const r = await this.records(), holding = Object.values(r.guests).filter((g) => g.uses?.length && g.cellId);
+    const r = await this.records(), holding = Object.values(r.guests).filter((g) => g.cellId);
     if (Object.keys(r.owed ?? {}).length || holding.length) this.#idle = false;
     for (const [key, owed] of Object.entries(r.owed ?? {})) {
       const job = this.#jobs.get(key) ?? { next: 0, wait: 500 };
@@ -570,8 +580,16 @@ export class Cells {
     }
     // The one rule by which something held for another cell becomes free without it: that cell has not asked for a day, counted only
     // while this one was there to hear it. The case is given up with it, so that nothing goes on using what somebody else now has.
-    for (const g of holding) if (this.now() - Math.max(Date.parse(g.heard ?? "") || 0, this.#up) > LOST_MS) for (const caseId of await this.openFor(g)) {
-      await this.institutions.exclusive(() => this.institutions.standing.close(this.tenant, caseId, `${g.name}, which asked for this, has not been heard from for a day. What was kept for it is free again`, asPerson(this.tenant, g.by)));
+    // It goes by what is held and by the cell, not by the permission: a cell with a new permission still holds what it took under the old one.
+    if (holding.length && this.now() - this.#swept >= 60_000) {
+      this.#swept = this.now();
+      const heard = new Map<string, number>();
+      for (const g of holding) heard.set(g.cellId!, Math.max(heard.get(g.cellId!) ?? this.#up, Date.parse(g.heard ?? "") || 0));
+      for (const [caseId, c] of Object.entries((await this.work()).open)) {
+        const g = c.cell !== undefined && c.claims?.length ? holding.find((x) => x.cellId === c.cell) : undefined;
+        if (!g || c.status === "stopped" || c.status === "done" || this.now() - heard.get(g.cellId!)! <= LOST_MS) continue;
+        await this.institutions.exclusive(() => this.institutions.standing.close(this.tenant, caseId, `${g.name}, which asked for this, has not been heard from for a day. What was kept for it is free again`, asPerson(this.tenant, g.by)));
+      }
     }
   }
   private async tell(key: string, owed: Extract<Owed, { tell: unknown }>): Promise<boolean> {
@@ -749,6 +767,8 @@ export class Cells {
     if (there && there.institutionId !== guest.institutionId) throw new Refused("it was asked of another team before");
     // It was taken on once and is not on record any more. It is said, and never quietly begun again.
     if (!there && typeof e.body.had === "string") return { childId: e.body.had, status: "closed", reason: "That cell has no record of it any more", output: "", tokens: 0, workers: [] };
+    if (!there && (Object.values((await this.records()).guests).some((g) => g.cellId === e.from && g.lost?.includes(requestId)) || Object.values((await this.work()).open).some((o) => o.confirmed === true && o.cell === e.from && o.requestId === requestId))) throw new Refused("it took this on and lost its record of the case");
+    if (!there && !this.authority) throw new Refused("SEA-Forge, which decides about such work, is switched off there");
     if (!there && Object.values((await this.records()).guests).some((g) => g.cellId === e.from && g.dropped?.includes(requestId))) throw new Refused("it was given up by whoever asked");
     const { record, version } = await this.institutions.institution(this.tenant, guest.institutionId);
     if (e.body.institution !== undefined && e.body.institution !== record.title && e.body.institution !== guest.institutionId) throw new Refused("that permission is not for that team");

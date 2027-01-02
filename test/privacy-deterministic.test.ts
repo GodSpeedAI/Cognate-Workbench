@@ -80,15 +80,20 @@ describe("PRIV-3: Deterministic provider and information-class release policy", 
   const req: ModelRequest = { messages: [{ role: "user", content: "CONFIDENTIAL-BODY-TEXT" }] };
 
   test("releaseResource distinguishes provider host, information class, and unencrypted remote transport", () => {
-    expect(releaseResource("workspace", "https://allowed.example/v1")).toBe("context.send:workspace:allowed.example");
-    expect(releaseResource("selection", "https://allowed.example/v1")).toBe("context.send:selection:allowed.example");
-    expect(releaseResource("workspace", "https://other.example/v1")).toBe("context.send:workspace:other.example");
-    expect(releaseResource("workspace", "http://allowed.example/v1")).toBe("context.send:workspace:http:allowed.example");
-    expect(releaseResource("workspace", "http://127.0.0.1:4123/v1")).toBe("context.send:workspace:127.0.0.1:4123");
+    expect(releaseResource("workspace", "https://allowed.example/v1", "m")).toBe("context.send:workspace:allowed.example");
+    expect(releaseResource("selection", "https://allowed.example/v1", "m")).toBe("context.send:selection:allowed.example");
+    expect(releaseResource("workspace", "https://other.example/v1", "m")).toBe("context.send:workspace:other.example");
+    expect(releaseResource("workspace", "http://allowed.example/v1", "m")).toBe("context.send:workspace:http:allowed.example");
+    expect(releaseResource("workspace", "http://127.0.0.1:4123/v1", "m")).toBe("context.send:workspace:127.0.0.1:4123");
+    // What only passes it on is not the one who gets it: the provider behind it is named, and one is not the other.
+    expect(releaseResource("workspace", "http://127.0.0.1:3199/v1", "openrouter/some/model:free")).toBe("context.send:workspace:127.0.0.1:3199/openrouter");
+    expect(releaseResource("workspace", "http://127.0.0.1:3199/v1", "nvidia/some/model")).toBe("context.send:workspace:127.0.0.1:3199/nvidia");
+    for (const at of ["localhost.:3199", "0.0.0.0:3199", "[::ffff:127.0.0.1]:3199", "192.168.1.4:3199"]) expect(releaseResource("workspace", `http://${at}/v1`, "openrouter/x")).toEndWith("/openrouter");
+    expect(releaseResource("workspace", "https://openrouter.ai/api/v1", "some/model")).toBe("context.send:workspace:openrouter.ai");
   });
 
   test("policy allowlist distinguishes provider and class; wrong provider or wrong class sends zero requests", async () => {
-    const allowedResource = releaseResource("workspace", "https://allowed.example/v1");
+    const allowedResource = releaseResource("workspace", "https://allowed.example/v1", "m");
     const asked: GovernedOperation[] = [];
     const policy = contextRelease({
       worldRef: "world:priv3@sha256:" + "a".repeat(64),

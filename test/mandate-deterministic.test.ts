@@ -8,8 +8,10 @@ import { decisionDigest } from "../src/institutions/service.ts";
 import { caseThread, institutionThread, mandateThread } from "../src/institutions/store.ts";
 import { settlementTold } from "../src/institutions/authority.ts";
 import type { Binding, InstitutionCase, Manifest } from "../src/institutions/types.ts";
-import { BASE_TIME, DAY, makeInMemoryInstitutions } from "./in-memory-institutions.ts";
+import { BASE_TIME, DAY, inMemoryApp, makeInMemoryInstitutions } from "./in-memory-institutions.ts";
 import { holds, manifest, step } from "./institution-fixtures.ts";
+import { shop } from "./conflict-classes.ts";
+import { go, machineHeld, start } from "./standing-helpers.ts";
 
 const shopManifest = (namespace: string, more: Partial<Manifest> = {}): Manifest => ({
   ...manifest([
@@ -411,12 +413,12 @@ describe("Standing responsibilities deterministic (service-free)", () => {
     const autoIds = (await h.cmd<{ cases: any[] }>("institution.read", { institutionId: store })).cases
       .filter((c) => c.origin?.kind === "mandate" && c.facts.dirt === "yes").map((c) => c.caseId);
     const notCheaper = await propose("ch-cost", dutyRaw(autoIds, {}, { watches: [{ kind: "event", source: "shop", type: "dirty.cost", when: null }] }));
-    expect([notCheaper.status, notCheaper.answers!.standingCheaper.value]).toEqual(["refused", false]);
+    expect([notCheaper.status, notCheaper.outcome, notCheaper.answers!.standingCheaper.value]).toEqual(["refused", "single-cases", false]);
 
     // 4. coveredBy -> refused with covering team named ("Yard")
     await activateMandate(h, yard, { title: "Yard clean", serves: { kind: "policy", name: "Keep it clean" }, watches: [{ kind: "event", source: "shop", type: "dirty.yard", when: null }] });
     const dup = await propose("ch-dup", dutyRaw(dirty, {}, { watches: [{ kind: "event", source: "shop", type: "dirty.yard", when: null }] }));
-    expect([dup.status, dup.answers!.coveredBy.value]).toEqual(["refused", "Yard"]);
+    expect([dup.status, dup.outcome, dup.answers!.coveredBy.value]).toEqual(["refused", "covered", "Yard"]);
     expect(dup.because).toContain("Yard");
 
     // 5. needsAuthority -> waiting for Manager ("Mara") when novel, recurring, cheaper, not covered
@@ -679,4 +681,26 @@ describe("who may let a duty go on, and what counts as settled", () => {
     expect(seen.teams).toEqual([]);
     expect(JSON.stringify(seen.supposed)).toContain('"settledCases":0');
   });
+});
+
+test("ORCH-6: a role is filled by who can do what it takes; who may not hold it is passed over, and with nobody left nothing is proposed", async () => {
+  const app = inMemoryApp(), { institutions } = app.memory, spots = ["A", "B", "C"], held = machineHeld;
+  const cleans = (title: string, more: Partial<Manifest> = {}) => start(app, title, shop(title.toLowerCase(), { interactions: [step("look", "Clerk", { resource: "Clean floor" })], ...more }), held);
+  const team = async (checker: string) => start(app, `Hall ${checker}`, shop(`hall-${checker.slice(-4)}`, { interactions: [step("wash", "Washer", { resource: "Clean floor" }), step("check", "Checker", { kind: "review", reviews: "wash" }), step("settle", "Gate", { kind: "settlement", after: ["check"] })], roles: [{ name: "Washer" }, { name: "Checker" }, { name: "Gate" }, { name: "Manager" }, { name: "Clerk" }] }),
+    [holds("Washer", "program", "facts.present", "shelf"), holds("Checker", "institution", checker), ...held]);
+  const alpha = await cleans("Alpha"), hall = await team(alpha), cases: string[] = [];
+  for (const shelf of spots) cases.push((await go(app, "institution.open_case", { institutionId: hall, facts: { stock: 1, shelf, dirt: "yes" }, text: "Look" })).caseId);
+  let n = 0;
+  const need = async (more: Record<string, unknown> = {}) => {
+    const { record } = await institutions.institution("local", hall), { record: c } = await institutions.caseOf("local", record, cases[0]!);
+    return institutions.exclusive(() => institutions.standing.changes.propose("local", `need-${++n}`, { kind: "capability.need", reason: "It is better", shows: "dirt = yes", evidence: cases, terms: { role: "Washer", ...more } }, { record, c, step: "look", holder: "Ann" }));
+  };
+  // Alpha can, and checks this very work. Gated can, and is settled there by the program that settles here.
+  await cleans("Gated", { interactions: [step("look", "Clerk", { resource: "Clean floor" }), step("settle", "Gate", { kind: "settlement", after: ["look"] })] });
+  await cleans("Painter", { interactions: [step("look", "Clerk", { resource: "Painted wall" })] });
+  const nobody = await need();
+  expect([nobody.status, (nobody.terms as { binding?: unknown }).binding ?? null]).toEqual(["refused", null]);
+  for (const named of [alpha, "nobody-of-that-name"]) expect([named, (await need({ binding: { substrate: "institution", participant: named } })).status]).toEqual([named, "refused"]);
+  const beta = await cleans("Beta"), found = await need();
+  expect([found.status, (found.terms as { binding: { participant: string } }).binding.participant]).toEqual(["waiting", beta]);
 });

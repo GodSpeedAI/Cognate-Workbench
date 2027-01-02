@@ -67,9 +67,15 @@ The bundled database's engine is kept by `pg0` under `~/.pg0`, outside the insta
 
 `COGNATE_WORKBENCH_HOME` overrides the data home.
 
-## The bundled database
+## The database
 
-The default. On first `start`, Workbench:
+By default Workbench keeps its records in one SQLite file in the data home. It is made on first `start`, and there is
+nothing to set up. `cognate-workbench doctor` shows where it is.
+
+### The bundled PostgreSQL
+
+For those who want PostgreSQL without setting one up. Start Workbench with `COGNATE_PG0_OPT_IN=1` in its environment,
+each time. Records already in the SQLite file stay there and are not carried over. On first `start` this way, Workbench:
 
 1. verifies the bundled `pg0` executable against the sha256 in the release manifest, and refuses to run it if
    it differs;
