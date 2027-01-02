@@ -256,7 +256,7 @@ export class InstitutionsService {
       case "institution.open_case": return this.#queue.run(() => this.openCase(input, ctx));
       case "institution.decide": return this.#queue.run(() => this.decide(input, ctx));
       case "institution.advance": return this.#queue.run(() => this.advanceCall(input, ctx));
-      case "institution.attention": { const { items } = await this.standing.attention(ctx.tenant); return { items: [...items, ...((await this.cells?.matters()) ?? [])].sort((a, b) => a.at.localeCompare(b.at)) }; }
+      case "institution.attention": { const { items } = await this.standing.attention(ctx.tenant, ctx.actor.id); return { items: [...items, ...((await this.cells?.matters()) ?? [])].sort((a, b) => a.at.localeCompare(b.at)) }; }
       case "institution.answer":
         // SEA-Forge's own question. It is answered there, and nothing here waits while it is.
         if (this.cells && String(input.item).startsWith("authority:op-")) return this.cells.answer(input);
@@ -290,8 +290,8 @@ export class InstitutionsService {
     if (!own || !decision.allowed) throw new Error(decision.reason);
     const look = (about: unknown) => overview(this.standing, ctx.tenant, { about, after: input.after, ...(input.suppose === undefined ? {} : { suppose: input.suppose }) }, own.institutionId);
     const seen = await look(input.about);
-    if (seen.teams.length || input.after || typeof input.about !== "string" || !input.about.trim()) return seen;
-    // Nothing found reads like an organization with nobody in it. What is there is shown, and that the words were not found is said.
+    if (seen.teams.length || typeof input.about !== "string" || !input.about.trim()) return seen;
+    // On a later page as well: whoever goes on gives the same words again. Nothing found reads like an organization with nobody in it. What is there is shown, and that the words were not found is said.
     return { note: `No team or standing responsibility has all of these words in it: ${input.about.trim().slice(0, 200)}. This is the whole organization instead.`, ...await look("") };
   }
   /** An Orchestrator's request for help from another active team, strictly governed by team_ask and case.open allowance. */

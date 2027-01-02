@@ -199,5 +199,20 @@ test("J-CONFLICTS review: a clash with a whole team or with a role is put to the
     const now = (await matters(app)).find((i) => i.id === `conflict:${c}`)!;
     expect(now.who.holder).toBe("Mara");
     expect(now.choices.length).toBeGreaterThan(0);
+    // And once the other side is somebody else's again, she no longer can, although she was written down as the one who may.
+    const rebind = async (institutionId: string, who: string, account: string) => go(app, "institution.rebind", { institutionId, expectedRevision: (await go(app, "institution.read", { institutionId })).institution.revision, role: "Manager", binding: holds("Manager", "person", who, "", account) });
+    const written = await against("team", same, "written down while she could"), shownNow = async () => (await matters(app)).find((i) => i.id === `conflict:${written}`)!;
+    expect((await shownNow()).choices.length).toBeGreaterThan(0);
+    await rebind(same, "Bo", "bo");
+    expect((await shownNow()).choices).toEqual([]);
+    await expect(conflicts.answer("local", written, "accept", "operator")).rejects.toThrow(/No authorized decider/);
+    await rebind(same, "Mara", "operator"); await rebind(mine, "Bo", "bo");
+    for (const who of ["operator", "bo"]) await expect(conflicts.answer("local", written, "accept", who)).rejects.toThrow(/No authorized decider/);
+    // One side has her account and the other only her name: she can answer. With neither, no button, and it says why.
+    await rebind(mine, "Mara", "");
+    expect((await shownNow()).choices.length).toBeGreaterThan(0);
+    await rebind(same, "Mara", "");
+    expect((await shownNow()).choices).toEqual([]);
+    expect((await shownNow()).ifNothing).toContain("Only Mara");
   });
 }, T);

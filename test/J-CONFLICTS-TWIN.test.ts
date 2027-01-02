@@ -459,6 +459,10 @@ describe("TWIN-3, TWIN-4, TWIN-5: mandatory standings, human/orchestrator simula
         const none = await agentCall("as-permitted", { about: "organization.read entries" });
         expect(none.note).toContain("organization.read entries");
         expect(none.teams).toHaveLength(everyone);
+        // Whoever goes on to the next page gives the same words again.
+        const next = await agentCall("as-permitted", { about: "organization.read entries", after: none.teams[0].id });
+        expect(next.teams.map((t: Any) => t.id)).toEqual(none.teams.slice(1).map((t: Any) => t.id));
+        expect(next.note).toContain("organization.read entries");
         expect(none.duties.length).toBeGreaterThan(0);
 
         const agentSim1 = await agentCall("as-permitted", { suppose: supposePayload });

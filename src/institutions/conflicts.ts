@@ -373,7 +373,8 @@ export class Conflicts {
       if (own) return as(teams[0]!, own);
     } else {
       const all = [...sides, ...teams.filter((t) => !owners.some((o) => o.i.institutionId === t.institutionId)).map((t) => as(t, head(t) ?? only(t) ?? ""))];
-      if (all.length && all.every((x) => x.holder !== "" && samePerson(x, all[0]!))) return all[0]!;
+      // With an account where one side has it: a name alone cannot answer.
+      if (all.length && all.every((x, n) => x.holder !== "" && all.slice(n + 1).every((y) => samePerson(x, y)))) return all.find((x) => x.actorId) ?? all[0]!;
     }
     return { institution: "No team above both", role: "", holder: "" };
   }
@@ -592,23 +593,23 @@ export class Conflicts {
     return {
       id: `conflict:${c.id}`, kind: "conflict", at: c.at, since: c.at, title: TITLE[c.class], institutionId: "", institution: c.decidedBy.institution, worldRef: "", mandateId: a?.kind === "duty" ? a.id : null, caseId: null, step: null, role: c.decidedBy.role || null, facts: {},
       asks: pair ? `Who goes first on ${c.subject}?` : `What about ${c.subject}?`, because: c.standing === "inferred" ? `${c.because} (an Expert thinks so, ${Math.round((c.certainty ?? 0) * 100)}% sure)${c.talk.flatMap((t) => (t.about ? [` Reported again, about ${t.about}: ${t.words}`] : [])).join("")}` : c.because,
-      who: { institution: c.decidedBy.institution, holder: c.decidedBy.holder }, stake: STAKE[c.class], standing: c.standing, recommend: c.recommend,
+      who: { institution: c.decidedBy.institution, holder: c.decidedBy.holder }, decider: c.decidedBy, stake: STAKE[c.class], standing: c.standing, recommend: c.recommend,
       ifNothing: c.standing === "inferred" ? "Both go on as they are" : pair ? `${a.title} starts nothing until this is settled` : `${a?.title ?? "It"} starts nothing until this is settled`,
       choices: pair ? [{ id: "first", label: `${a.title} first`, then: `From now on ${b.title} waits while it is at work` }, { id: "after", label: `${b.title} first`, then: `From now on ${a.title} waits while it is at work` }, { id: "both", label: "Both go on", then: "Neither waits, and this is not asked again" }]
         : [{ id: "accept", label: "It is all right", then: "Work goes on, and this is not asked again" }, ...(a?.kind === "duty" ? [{ id: "pause", label: `Pause ${a.title}`, then: "It starts nothing until you say so" }] : [])],
       evidence: casesOf(c).map((e) => ({ step: e, by: "", verdict: null, output: "", assignmentId: null })), digest: sha256({ conflict: c.id, status: c.status, because: c.because, talk: c.talk.length }),
     };
   }
-  /** The same conflict with whoever may settle it by now, where nobody could when it was written down. */
+  /** The same conflict with whoever may settle it now. Who could when it was written down may have left either side since. */
   async again(tenant: string, c: Conflict): Promise<Conflict> {
     if (c.status !== "open") return c;
     const now = await this.shown(tenant, { class: c.class, between: c.between, subject: c.subject, because: c.because, evidence: c.evidence }, c.standing, c.certainty);
-    return now.decidedBy.role && now.decidedBy.holder ? { ...c, decidedBy: now.decidedBy } : c;
+    return { ...c, decidedBy: now.decidedBy };
   }
   async answer(tenant: string, id: string, choice: string, by: string): Promise<unknown> {
     const got = await this.institutions.read<Conflict>(tenant, conflictThread(id)), c = got.record!;
     if (c.status !== "open") throw new Error("That has been settled already. Nothing was changed");
-    // VER-1-04: recompute unresolved or non-person deciders from current teams/bindings before failing closed.
+    // VER-1-04: who may settle it is worked out from the teams and bindings as they are now, never taken from what was written down.
     const resolveDecider = async (candidate: Decider | undefined): Promise<{ deciding?: Institution; decider: Decider | null }> => {
       if (!candidate || !candidate.role) return { decider: null };
       let inst: Institution | undefined;
@@ -637,8 +638,7 @@ export class Conflicts {
         },
       };
     };
-    let resolved = await resolveDecider(c.decidedBy);
-    if (!resolved.decider) resolved = await resolveDecider((await this.again(tenant, c)).decidedBy);
+    const resolved = await resolveDecider((await this.again(tenant, c)).decidedBy);
     const { deciding, decider: currentDecider } = resolved;
     if (!deciding || !currentDecider) {
       throw new Error("No authorized decider is bound to this conflict; nothing was changed");
