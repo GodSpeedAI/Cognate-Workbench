@@ -23,6 +23,8 @@ export function saidOf(input: { readonly conflict?: unknown; readonly conflicts?
   const proposal = nothing(input.proposal) ? undefined : entry(input.proposal), unread = proposal !== undefined && Object.keys(proposal).join() === "said";
   return { ...(conflict ? { conflict } : {}), ...(conflicts.length ? { conflicts } : {}), ...(proposal && !unread ? { proposal } : {}), uncertainties: unread ? [`It proposed a change in a form that cannot be read: ${String(proposal.said)}`] : [] };
 }
+/** A list as a model writes it: one line instead of a list, "None" for an empty one, or entries that are no text. Those are kept as they were written. */
+export const listed = (raw: unknown): string[] => (Array.isArray(raw) ? raw : [raw]).flatMap((x) => (nothing(x) ? [] : [typeof x === "string" ? x.trim() : JSON.stringify(x)]));
 /** Every word of a return in which another team can be named. A field that is added later is read as well. Proposals have a reader of their own, and `unaffected` is the answer. */
 export const wordsOf = ({ proposal: _p, unaffected: _u, ...rest }: Record<string, unknown>): string => JSON.stringify(rest);
 const both = (x: readonly string[] = [], y: readonly string[] = []): string[] => [...new Set([...x, ...y])];

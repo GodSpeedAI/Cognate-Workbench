@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { added, found, putRight, raisedIn, saidOf, withOpen, wordsOf, workersOf } from "../src/experts/returned.ts";
+import { added, found, listed, putRight, raisedIn, saidOf, withOpen, wordsOf, workersOf } from "../src/experts/returned.ts";
 import { conflictsOf, type Assignment, type Handoff } from "../src/experts/types.ts";
 
 /** Returns as they may come, in any order and however poor. The same seed gives the same ones. */
@@ -97,4 +97,9 @@ test("only the same finding said again puts one right that could not be read", (
     [{ with: "b" }, till, true], [{ subject: "a shared till" }, till, true], [{ said: "We share a till" }, till, false], [{ with: "", subject: "" }, { with: "", subject: "" }, false], [{ with: 7, subject: "a shared till" }, till, false],
   ] as const) expect(putRight(unread, [readable])).toBe(right);
   expect(putRight(till, [])).toBe(false);
+});
+
+test("an entry of a list is kept in whatever form it was written", () => {
+  expect(listed([" a ", "None", "", null, undefined, { team: "b", why: "c" }, ["d"], 7, false])).toEqual(["a", '{"team":"b","why":"c"}', '["d"]', "7", "false"]);
+  expect(listed("one line")).toEqual(["one line"]); expect(listed({ team: "b" })).toEqual(['{"team":"b"}']); expect(listed(undefined)).toEqual([]);
 });

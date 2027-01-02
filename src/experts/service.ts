@@ -15,7 +15,7 @@ import type { ModelMessage } from "@godspeedai/cognate-capabilities";
 import { EXPERT_CAPABILITY_ANCHORS } from "../../domain/index.ts";
 import { parseExpertBudget, type ExpertModelBudget } from "./economics.ts";
 import { decodeExpertCursor, encodeExpertCursor, EXPERT_PAGE_DEFAULT, pageExpertRows, selectConversationPage } from "./pagination.ts";
-import { ASKED, QUESTION, added, found, saidOf, withOpen, wordsOf, workersOf, type Unsaid } from "./returned.ts";
+import { ASKED, QUESTION, added, found, listed, saidOf, withOpen, wordsOf, workersOf, type Unsaid } from "./returned.ts";
 import { EXPERT_AGENT, EXPERT_TOOLS, conflictsOf, isUnfinished, type Assignment, type Conversation, type Dispatch, type Expert, type ExpertExecution, type ExpertMemory, type ExpertMessage, type ExpertState, type ExpertTool, type Handoff, type Team, isAgentToAgentMessage } from "./types.ts";
 import { ServiceError } from "@godspeedai/cognate-runtime-api";
 import { assertTeamInvariant, fingerprint, integer, json, mutateExperts, readExperts, readExpertsScope, readExpertRoot, restoreExperts, seedExperts, text, tools } from "./state.ts";
@@ -45,8 +45,6 @@ function team(state: ExpertState, id: unknown, runnable = false): Team {
 }
 /** A report is as long as it is. This only keeps a run from filling the store. */
 const MAX_REPORT = 400_000;
-/** A list as a model writes it: one line instead of a list, or "None" for an empty one. */
-const listed = (raw: unknown): string[] => (Array.isArray(raw) ? raw : [raw]).flatMap((x) => (typeof x === "string" && x.trim() && !/^(none|n\/a|nothing|no)\.?$/i.test(x.trim()) ? [x.trim()] : []));
 function strings(raw: unknown, field: string, required = true): string[] {
   if (raw === undefined && !required) return [];
   if (!Array.isArray(raw) || (required && !raw.length) || raw.length > 50) throw new Error(`${field} must be a bounded list`);
@@ -587,18 +585,19 @@ export class ExpertsService {
     if(capability==="team.handoff" && invoking){
       const events:StoredEvent[]=[];for await(const event of this.service.events(this.caller(ctx.tenant),{runId:ctx.runId}))events.push(event);
       const made=(id: string)=>events.some(e=>e.eventType==="run.artifact" && (e.payload as {artifactId?:string}).artifactId===id),seen=(ref: string)=>ref===ctx.runId || ref===`run:${ctx.runId}` || events.some(e=>e.eventId===ref);
-      const artifacts=listed(input.artifacts),evidence=listed(input.evidence);
+      // Read before anything is put in order, so that nothing it says is missed for its form or its length.
+      const written=wordsOf(input),artifacts=listed(input.artifacts),evidence=listed(input.evidence);
       for(const id of artifacts.filter(made))await this.service.getArtifact(this.caller(ctx.tenant),{artifactId:id});
       // Only a record is evidence. An Expert never sees the names of its records, so what it says in words is kept as words:
       // the work is not lost over it, and nobody can take it for proof.
       input={...input,artifacts:artifacts.filter(made),evidence:evidence.filter(seen),failures:listed(input.failures),followUp:listed(input.followUp),
-        uncertainties:listed(input.uncertainties),unaffected:listed(input.unaffected),claims:[...artifacts.filter(x=>!made(x)),...evidence.filter(x=>!seen(x))].map(x=>x.slice(0,1000)).slice(0,50)};
+        uncertainties:listed(input.uncertainties),unaffected:listed(input.unaffected),claims:[...artifacts.filter(x=>!made(x)),...evidence.filter(x=>!seen(x))].map(x=>x.slice(0,12_000))};
       if(this.mayReturn){
         const workers=workersOf((await this.state(ctx.tenant)).assignments,invoking.id),root=workers.find(a=>!a.parentId)?.id ?? invoking.id,others=workers.filter(a=>a.id!==invoking.id);
         // Of everything this run has said, not only of its last words.
         const before=invoking.handoff?.runId===ctx.runId ? invoking.handoff:null;
         unsaid=await this.mayReturn(ctx.tenant,{root,checks:!!invoking.reviews || !!invoking.execution.checks,
-          words:[wordsOf(input),wordsOf({...before})],
+          words:[written,wordsOf({...before})],
           // What others say of their own work settles nothing for this one. What they raised does, if it can be taken up.
           settled:[...listed(input.unaffected),...(before?.unaffected ?? [])],raised:others.flatMap(a=>conflictsOf(a.handoff)),
           conflicts:[...conflictsOf(before),...conflictsOf(saidOf(input))]});

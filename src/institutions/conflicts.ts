@@ -576,7 +576,7 @@ export class Conflicts {
     catch (error) { if (!(error instanceof Error) || error.message === "stopped") throw error; } // The other team never hears of that one.
     const known = new Set([...said.settled, ...taken, ...said.conflicts.flatMap((x) => (typeof x.with === "string" ? [x.with] : [])), ...(by.c.origin?.kind === "mandate" ? by.c.origin.chain : [])].map(low)), named: string[] = [];
     for (const id of new Set(said.words.join("\n").match(/mandate-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/g) ?? [])) {
-      const m = known.has(id) || named.length === 5 ? undefined : await this.duty(tenant, id);
+      const m = known.has(id) ? undefined : await this.duty(tenant, id);
       if (m?.status === "active" && m.institutionId !== by.record.institutionId && !known.has(low(m.institutionId))) named.push(`${id} (${m.terms.title}, of ${(await this.there(tenant, m.institutionId)).title})`);
     }
     if (named.length) {

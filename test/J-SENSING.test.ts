@@ -486,6 +486,12 @@ test("J-SENSING: nothing an Expert says after its report replaces it, and a coor
     // However long it is, it is read and stays.
     how = "long";
     expect((await run()).find((x) => !x.execution.tools.includes("team_delegate"))!.handoff).toMatchObject({ output: `${"x".repeat(21_000)} ${db}\n\nAdded later:\nSorry, shortened.`, uncertainties: open });
+    // In whatever form and wherever it says so, it is read and stays.
+    how = "expert"; w.says = () => ({ output: "Done.", followUp: [{ team: db, why: "we change what it counts on" }] });
+    const formed = (await run()).find((x) => !x.execution.tools.includes("team_delegate"))!;
+    expect(formed.handoff).toMatchObject({ followUp: [JSON.stringify({ team: db, why: "we change what it counts on" })], uncertainties: open });
+    w.says = () => ({ output: "Done.", evidence: [`${"x".repeat(13_000)} ${db}`] });
+    expect((await run()).find((x) => !x.execution.tools.includes("team_delegate"))!.handoff).toMatchObject({ uncertainties: open });
     how = "coordinator"; w.says = () => ({ output: "Looked." });
     const second = (await run()).find((x) => x.execution.tools.includes("team_delegate"))!;
     expect(second.handoff).toMatchObject({ output: `This changes what ${db} counts on`, uncertainties: open });
