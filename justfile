@@ -13,10 +13,11 @@ test:
 
 # One CI shard of the suite, balanced by ci/test-timings.json; measured durations land in
 # .tmp/test-timings.json (merge the shard files into ci/test-timings.json to rebalance).
+# The limit only ends a test that hangs. Healthy ones take up to 15 s on a busy runner, so it is well above that.
 test-shard shard total:
     mkdir -p .tmp/evidence
     cp ci/test-timings.json .tmp/test-timings.json
-    bun test --timeout 15000 --shard={{shard}}/{{total}} --timings .tmp/test-timings.json --update-timings --reporter=junit --reporter-outfile=.tmp/evidence/junit.xml test
+    bun test --timeout 45000 --shard={{shard}}/{{total}} --timings .tmp/test-timings.json --update-timings --reporter=junit --reporter-outfile=.tmp/evidence/junit.xml test
 
 # One line per test from junit XML (bun or pytest) into <out>/tests.txt: (pass)/(skip)/(todo)/(fail), and the skip inventory alone in
 # <out>/skips.txt. Each file names the tested revision. Fails if no test is found: an empty log is not evidence.
