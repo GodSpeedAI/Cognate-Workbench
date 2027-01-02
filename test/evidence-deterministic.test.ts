@@ -746,7 +746,7 @@ describe("Who may do a step is asked before the work is given out (#185)", () =>
     const later = await begin(), had = (await read(later.h, later.caseId)).record!;
     await rebind(later.h, later.id, "Gate", "Lee");
     const on = await later.again();
-    expect([on.revision, on.runs, on.steps.make]).toEqual([2, had.runs, had.steps.make]);
+    expect([on.revision, on.runs, on.steps.make]).toEqual([2, had.runs, { ...had.steps.make!, did: ["facts.present"] }] as unknown as [number, typeof on.runs, typeof on.steps.make]); // With who did it kept
     // A step that a person approved to leave out since is not left out of a case that had begun.
     const less = await begin();
     await less.h.institutions.reshape("local", less.id, { without: ["verify"], always: [] }, { tenant: "local", actor: { id: "mara" } } as unknown as HandlerContext);
@@ -764,5 +764,96 @@ describe("Who may do a step is asked before the work is given out (#185)", () =>
     await rebind(h, t.supplier, "Verifier", "Lee");
     await h.cmd("institution.advance", { institutionId: t.shop, caseId }, "mara");
     expect((await read(h, caseId)).record).toMatchObject({ revision: 1, steps: { deliver: { status: "working" } } });
+  });
+});
+
+describe("Who did a finished step stays who they were when a case goes to other holders (#187)", () => {
+  const model: Manifest = { ...manifest([step("work", "Worker"), step("check", "Checker", { kind: "review", reviews: "work", after: ["work"] }), step("settle", "Settler", { kind: "settlement", after: ["check"] })]), roles: [{ name: "Worker" }, { name: "Checker" }, { name: "Settler" }], namespace: "stays" };
+  const person = (role: string, who: string) => ({ ...holds(role, "person", who), actorId: who.toLowerCase() });
+  const shelf = (role: string) => holds(role, "program", "facts.present", "shelf");
+  const begin = async (worker: Binding) => {
+    const h = makeMemory(), id = await startTeam(h, "Team", model, [worker, person("Checker", "Cy"), person("Settler", "Sam")]), { caseId } = await h.cmd<{ caseId: string }>("institution.open_case", { institutionId: id, text: "Fill shelf A", facts: { shelf: "A" } });
+    let revision = 1;
+    const now = async () => (await h.institutions.read<InstitutionCase>("local", caseThread(caseId))).record!;
+    return {
+      h, caseId, now, move: async (binding: Binding) => { await h.cmd("institution.rebind", { institutionId: id, expectedRevision: revision, role: binding.role, binding, openCases: "move" }); revision++; },
+      decide: async (interaction: string, who: string) => h.cmd("institution.decide", { institutionId: id, caseId, interaction, decision: (await now()).steps[interaction]!.verdict === undefined && interaction === "check" ? "holds" : "done", expectedDigest: decisionDigest(await now(), interaction) }, who),
+    };
+  };
+
+  test("a program cannot check its own work after the role that did it went to somebody else", async () => {
+    const t = await begin(shelf("Worker"));
+    expect((await t.now()).steps.work).toMatchObject({ status: "done" });
+    await t.move(person("Worker", "Lee"));
+    await t.move(shelf("Checker"));
+    const end = await t.now();
+    expect(end).toMatchObject({ status: "stopped", reason: expect.stringContaining("check") });
+    expect(end.steps.check!.status).not.toBe("done");
+  });
+
+  test("neither can a person, and who took over without doing it is free to check", async () => {
+    const t = await begin(person("Worker", "Ana"));
+    await t.decide("work", "ana");
+    await t.move(person("Worker", "Lee"));
+    expect((await t.now()).steps.work!.did).toContain("actor:ana");
+    await t.move(person("Worker", "Kim"));
+    expect((await t.now()).steps.work!.did).not.toContain("actor:lee");
+    await t.move(person("Checker", "Lee"));
+    expect(await t.now()).toMatchObject({ status: "waiting", steps: { check: { status: "waiting" } } });
+    await t.decide("check", "lee"); await t.decide("settle", "sam");
+    expect(await t.now()).toMatchObject({ status: "done" });
+    // The one who did it is refused, though the role has been somebody else's for long.
+    const own = await begin(person("Worker", "Ana"));
+    await own.decide("work", "ana");
+    await own.move(person("Worker", "Lee"));
+    await own.move(person("Checker", "Ana"));
+    expect(await own.now()).toMatchObject({ status: "stopped", another: true, reason: expect.stringContaining("Ana had a hand in work") });
+  });
+
+  test("a case that had moved before this was kept is read from the holders of that time", async () => {
+    const t = await begin(shelf("Worker"));
+    t.h.now += 60_000;
+    await t.move(person("Worker", "Lee"));
+    t.h.now += 60_000;
+    await t.move(person("Worker", "Kim"));
+    // As an earlier version left it.
+    const at = await t.h.institutions.read<InstitutionCase>("local", caseThread(t.caseId)), { did: _none, ...work } = at.record!.steps.work!;
+    await t.h.institutions.write("local", caseThread(t.caseId), { ...at.record!, steps: { ...at.record!.steps, work } }, at.version);
+    t.h.now += 60_000;
+    await t.move(shelf("Worker"));
+    expect((await t.now()).steps.work!.did).toEqual(whoDid(model.interactions[0]!, [shelf("Worker")], { steps: {} }));
+  });
+
+  test("what was kept is read under the name this machine has now", () => {
+    const kept = { steps: { work: { status: "done" as const, did: ["actor:operator"] } } }, i = model.interactions[0]!;
+    expect(whoDid(i, [], kept, "here")).toEqual(whoDid(i, [{ ...holds("Worker", "person", "x") }], { steps: { work: { status: "done", by: "operator" } } }, "here").filter((w) => w.includes("operator")));
+  });
+
+  test("the same after a stopped case took on other people by itself, whatever the role went through for new cases", async () => {
+    const m: Manifest = { ...manifest([step("prep", "Preparer"), step("work", "Worker", { after: ["prep"] }), step("audit", "Auditor", { kind: "review", reviews: "prep", after: ["work"] }), step("check", "Checker", { kind: "review", reviews: "work", after: ["audit"] }), step("settle", "Settler", { kind: "settlement", after: ["check"] })]), roles: ["Preparer", "Worker", "Auditor", "Checker", "Settler"].map((name) => ({ name })), namespace: "stays-too" };
+    const h = makeMemory(), id = await startTeam(h, "Team", m, [person("Preparer", "Bo"), shelf("Worker"), { ...holds("Auditor", "person", "Ada"), actorId: "ada" }, person("Checker", "Cy"), person("Settler", "Sam")]);
+    const { caseId } = await h.cmd<{ caseId: string }>("institution.open_case", { institutionId: id, text: "Fill shelf A", facts: { shelf: "A" } });
+    const now = async () => (await h.institutions.read<InstitutionCase>("local", caseThread(caseId))).record!;
+    let revision = 1;
+    const name = async (binding: Binding, more: Record<string, unknown> = {}) => { h.now += 60_000; await h.cmd("institution.rebind", { institutionId: id, expectedRevision: revision++, role: binding.role, binding, ...more }); };
+    const decide = async (interaction: string, decision: string, who: string) => h.cmd("institution.decide", { institutionId: id, caseId, interaction, decision, expectedDigest: decisionDigest(await now(), interaction) }, who);
+    await name(person("Worker", "Lee"));
+    h.now += 60_000; await decide("prep", "done", "bo");
+    // It stops before the audit, which needs somebody else.
+    const at = await h.institutions.read<InstitutionCase>("local", caseThread(caseId)), { "2": _given, ...runs } = at.record!.runs;
+    await h.institutions.write("local", caseThread(caseId), { ...at.record!, status: "stopped", another: true, reason: "audit needs somebody else", steps: { ...at.record!.steps, audit: { status: "pending" } }, runs }, at.version);
+    await name(shelf("Worker")); await name(person("Auditor", "Eve"));
+    await h.cmd("institution.advance", { institutionId: id, caseId });
+    expect(await now()).toMatchObject({ revision: 4, steps: { work: { status: "done" }, audit: { status: "waiting" } } });
+    await decide("audit", "holds", "eve");
+    await name(person("Worker", "Kim")); await name(shelf("Checker"), { openCases: "move" });
+    expect((await now()).steps.work!.did).toEqual(whoDid(m.interactions[1]!, [shelf("Worker")], { steps: {} }));
+    expect(await now()).toMatchObject({ status: "stopped", reason: expect.stringContaining("had a hand in work") });
+  });
+
+  test("a case gets other people in one place only, which keeps who did what first", async () => {
+    const files = (await Array.fromAsync(new Bun.Glob("src/**/*.{ts,tsx}").scan("."))), set: string[] = [];
+    for (const f of files) for (const line of (await Bun.file(f).text()).split("\n")) if (/\b(c|cases?|got\.record|rec)!?\.revision\s*=[^=]/.test(line)) set.push(`${f}: ${line.trim()}`);
+    expect(set).toEqual(["src/institutions/service.ts: c.revision = record.revision;"]);
   });
 });

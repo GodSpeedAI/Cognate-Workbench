@@ -578,7 +578,7 @@ export class InstitutionsService {
    * Lets a case that needs somebody else go on with who holds the roles now, or says why it keeps who it began with. Only
    * who does what has not begun may differ: nothing is called back, given out again, left out or credited to somebody else.
    */
-  private renamed(record: Institution, c: InstitutionCase): string | undefined {
+  private async renamed(record: Institution, c: InstitutionCase): Promise<string | undefined> {
     const was = revisionOf(record, c.revision), now = revisionOf(record, record.revision), way = (r: Revision) => canonicalJson([r.without ?? [], r.always ?? [], r.items.map((i) => i.interactions)]);
     if (was.revision === now.revision) return undefined;
     if (c.permits?.accept) return "it was accepted from another machine for the team as it was";
@@ -589,8 +589,23 @@ export class InstitutionsService {
     if (begun) return `who does ${begun.item.interactions.join(", ")} has changed since, and that has begun`;
     // What SEA-Forge said about somebody else's work is asked anew. What failed is asked anew in any case.
     for (const { item } of theirs) { const asked = c.permits?.[stepPermit(item)]; if (asked && !stepsOf(item, c).some((s) => s.status === "failed")) c.permits![stepPermit(item)] = { try: (asked.try ?? 1) + 1 }; }
-    c.revision = now.revision;
+    await this.people(record, c);
     return undefined;
+  }
+  /**
+   * Gives a case the people who hold the roles now. The only place that does, because who did what is done is kept here first:
+   * from then on the check at the end reads that, and not who holds the role by then.
+   */
+  private async people(record: Institution, c: InstitutionCase): Promise<void> {
+    const old = revisionOf(record, c.revision), selfCellId = this.cells ? await this.cells.selfCellId() : undefined;
+    for (const i of record.manifest.interactions) {
+      const s = c.steps[i.id];
+      if (s?.status !== "done") continue;
+      // What is kept already counts. Otherwise a step that ended before the present holders came is from a case that an earlier version moved: those of that time count.
+      const ended = s.endedAt, then = ended ? record.revisions.findLast((r) => r.at <= ended) : undefined;
+      s.did = whoDid(i, (then && then.revision < old.revision ? then : old).bindings, c, selfCellId);
+    }
+    c.revision = record.revision;
   }
   private async revised(ctx: HandlerContext, record: Institution, version: number, next: Revision): Promise<void> {
     const was = bindingsOf(record).filter((b) => b.substrate === "institution").map((b) => b.participant), active = record.status === "active";
@@ -639,7 +654,8 @@ export class InstitutionsService {
       for (const id of item.interactions) c.steps[id] = { status: "pending", ...(c.steps[id]!.forced ? { forced: true } : {}) };
       runs[n] = { try: tries + 1 };
     }
-    c.runs = runs; c.revision = next.revision;
+    await this.people(record, c);
+    c.runs = runs;
     if (c.status === "stopped") { c.status = "running"; c.reason = ""; }
   }
 
@@ -816,7 +832,7 @@ export class InstitutionsService {
       // What a stopped case gave back may be somebody else's by now.
       const short = c.origin?.kind !== "mandate" && c.claims && (await this.cells?.short(c.claims));
       if (short) throw new Error(`${short}. Try again when it is free`);
-      if (c.another) kept = this.renamed(record, c);
+      if (c.another) kept = await this.renamed(record, c);
       // Trying again: what failed goes back to the start, with a new run for a stage.
       const { assignments } = await this.experts.state(ctx.tenant);
       for (const [n, item] of revisionOf(record, c.revision).items.entries()) {
@@ -1394,6 +1410,7 @@ const normalizeWorker = (worker: string, selfCellId?: string): string => {
  */
 export function whoDid(i: Interaction, bindings: readonly Binding[], c: Pick<InstitutionCase, "steps">, selfCellId?: string): string[] {
   const s = c.steps[i.id], b = bindings.find((x) => x.role === i.performed_by);
+  if (s?.did) return [...new Set(s.did.map((w) => normalizeWorker(w, selfCellId)))];
   const held = s?.by?.startsWith("cell:") ? doer(s.by) : identity(b);
   const actor = (b?.substrate === "person" || b?.substrate === "unassigned") && s?.by && !s.by.startsWith("cell:") ? normalizeWorker(`actor:${s.by.trim()}`, selfCellId) : undefined;
   const boundActor = b?.substrate === "person" && b.actorId ? normalizeWorker(`actor:${b.actorId.trim()}`, selfCellId) : undefined;
