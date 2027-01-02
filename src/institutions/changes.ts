@@ -128,7 +128,19 @@ export function wider(was: Terms, now: Terms): string[] {
 export class Changes {
   constructor(readonly standing: StandingWork) {}
   private get institutions() { return this.standing.institutions; }
-  async read(tenant: string, id: string): Promise<Change | undefined> { return (await this.institutions.read<Change>(tenant, changeThread(id))).record; }
+  /** A change as it stands. One that nobody could answer when it was proposed is answered by whoever can now; whom it was asked of stays otherwise. */
+  async read(tenant: string, id: string): Promise<Change | undefined> {
+    const c = (await this.institutions.read<Change>(tenant, changeThread(id))).record, mine = c?.status === "waiting" && !c.decidedBy?.holder ? await this.there(tenant, c.by.institution) : undefined;
+    if (!c || !mine) return c;
+    try {
+      // Not whether a permission would cover it by now: it was put to a person, and stays a question for one.
+      const { decides } = await this.whoDecides(tenant, c, mine);
+      if (!decides.holder || !c.answers) return c;
+      const now = yes(decides, `No permission given beforehand covered this. ${named(decides)} decides`);
+      const next = { ...c, decidedBy: decides, because: c.because === c.answers.needsAuthority.because ? now.because : c.because, answers: { ...c.answers, needsAuthority: now } };
+      return { ...next, digest: changeDigest(next) };
+    } catch (error) { if (!(error instanceof Error) || error.message === "stopped") throw error; return c; } // What it is about is gone.
+  }
   private async there(tenant: string, id: string): Promise<Institution | undefined> { return (await this.institutions.read<Institution>(tenant, institutionThread(id))).record; }
   private async duty(tenant: string, id: string): Promise<Mandate | undefined> { return (await this.institutions.read<Mandate>(tenant, mandateThread(id))).record; }
   private async save(tenant: string, c: Change): Promise<void> {
@@ -275,9 +287,7 @@ export class Changes {
   /** Derives all five discovery answers even when validation/shaping fails early, so no proposal is ever persisted with null answers. */
   private async fallbackAnswers(tenant: string, c: Change, mine: Institution, cases: readonly InstitutionCase[], why: string): Promise<Answers> {
     const { temporaryEnough, standingCheaper } = this.caseAnswers(cases);
-    const role = mine.manifest.interactions.find((x) => bindingsOf(mine).find((b) => b.role === x.performed_by)?.substrate === "person" && ["settlement", "decision"].includes(x.kind))?.performed_by ?? bindingsOf(mine).find((b) => b.substrate === "person")?.role ?? "";
-    const roleBinding = bindingsOf(mine).find((b) => b.role === role);
-    const decides: Decider = { institution: mine.title, institutionId: mine.institutionId, role, holder: roleBinding?.participant ?? "", ...(roleBinding?.actorId ? { actorId: roleBinding.actorId } : {}) };
+    const decides = await this.standing.conflicts.decider(tenant, [mine], "");
     // Still derive coverage & capable teams from persisted records whenever a concern can be identified.
     let coveredBy: Answer<string | null> = yes(null, `Not covered: ${why}`);
     let teamsAble: Answer<{ readonly id: string; readonly title: string }[]> = yes([], `Not routed to another team: ${why}`);
@@ -398,7 +408,7 @@ export class Changes {
   /** Null: a permission given beforehand covers it. Otherwise who has to say yes, as the approved model has it. */
   private async authority(tenant: string, c: Change, mine: Institution, ownGiven?: Mandate, temporaryHere = false): Promise<Answer<Decider | null>> {
     const own = ownGiven ?? (c.by.case ? await this.own(tenant, (await this.institutions.read<InstitutionCase>(tenant, caseThread(c.by.case))).record) : undefined), may = (a: Allow) => own?.terms.allows?.includes(a) === true;
-    const m = c.kind.startsWith("duty.") || (c.kind === "routine.change" && c.target!.id.startsWith("mandate-")) ? await this.duty(tenant, c.target!.id) : undefined, free = (why: string) => yes(null, why);
+    const m = await this.about(tenant, c), free = (why: string) => yes(null, why);
     const terms = c.terms ?? {};
     let why = "No permission given beforehand covers this";
     if (temporaryHere && own && may("case.open")) {
@@ -431,18 +441,22 @@ export class Changes {
       if (verdict.authorizedWithoutPerson) return free(verdict.reason);
       why = verdict.reason;
     }
-    const about = c.kind === "duty.new" ? [(terms as unknown as Terms).serves.name, ...effectsOf(terms as unknown as Terms).map((e) => e.subject)] : [c.target!.id, ...(m ? [m.terms.serves.name] : [])];
+    const { decides, teams } = await this.whoDecides(tenant, c, mine);
+    return yes(decides, decides.holder ? `${why}. ${named(decides)} decides` : `${why}. No one person decides for ${[...new Set(teams.map((t) => t.title))].join(" and ")}, so nobody can say yes to this alone`);
+  }
+  /** Who says yes to it when a person has to, whether or not one has to now. */
+  private async whoDecides(tenant: string, c: Change, mine: Institution): Promise<{ readonly decides: Decider; readonly teams: readonly Institution[]; }> {
+    const m = await this.about(tenant, c), terms = (c.terms ?? {}) as unknown as Terms;
+    const about = c.kind === "duty.new" ? [terms.serves.name, ...effectsOf(terms).map((e) => e.subject)] : [c.target!.id, ...(m ? [m.terms.serves.name] : [])];
     const teams = [m ? (await this.there(tenant, m.institutionId))! : c.kind === "team.dissolve" || (c.kind === "routine.change" && !m) ? (await this.there(tenant, c.target!.id))! : mine, ...(c.to ? [(await this.there(tenant, c.to.id))!] : [])];
     // From what is on record, never from the words of whoever asks: they would choose their own judge.
-    const people = (i: Institution): string => (m?.institutionId === i.institutionId ? m.terms.owner : own?.institutionId === i.institutionId ? own.terms.owner : i.manifest.interactions.find((x) => bindingsOf(i).find((b) => b.role === x.performed_by)?.substrate === "person" && ["settlement", "decision"].includes(x.kind))?.performed_by ?? bindingsOf(i).find((b) => b.substrate === "person")?.role ?? "");
-    let decides: Decider | undefined;
-    for (const a of about) { const d = await this.standing.conflicts.decider(tenant, teams, a); if (d.role) { decides = d; break; } }
-    if (!decides) {
-      const t0 = teams[0]!, role0 = people(t0), b0 = bindingsOf(t0).find((y) => y.role === role0);
-      decides = { institution: t0.title, institutionId: t0.institutionId, role: role0, holder: b0?.participant ?? "", ...(b0?.actorId ? { actorId: b0.actorId } : {}) };
-    }
-    return yes(decides, `${why}. ${named(decides)} decides`);
+    const own = m ?? (c.by.case ? await this.own(tenant, (await this.institutions.read<InstitutionCase>(tenant, caseThread(c.by.case))).record) : undefined);
+    // Its answer is final: where it names nobody, nobody else is looked for here.
+    const decides = await this.standing.conflicts.decider(tenant, teams, about, [], own && { institutionId: own.institutionId, role: own.terms.owner });
+    return { decides, teams };
   }
+  /** The duty it is about, if it is about one. */
+  private async about(tenant: string, c: Change): Promise<Mandate | undefined> { return c.kind.startsWith("duty.") || (c.kind === "routine.change" && c.target!.id.startsWith("mandate-")) ? this.duty(tenant, c.target!.id) : undefined; }
 
   /** What makes two proposals the same one, however they are worded and in whatever order: which words would change counts, not what they say. */
   private gist(c: Change): string {
@@ -676,8 +690,8 @@ export class Changes {
     const [title, asks, then] = c.outcome === "case-there" ? [what[c.kind][0], `Ask ${c.answers!.teamsAble.value[0]!.title} once instead?`, "One case is opened there. No standing responsibility is made"] : one ? [what[c.kind][0], "Do it once instead?", "One case is opened. No standing responsibility is made"] : what[c.kind];
     return {
       id: `change:${c.id}`, kind: "change", at: c.at, since: c.at, title, asks, because: [c.reason, ...(conditionsIn(c.terms).length ? [`The new condition: ${conditionsIn(c.terms).join(", or ")}`] : []), ...(c.still ? [`${c.still.cases} of the ${c.still.of} cases it cites would have started all the same`] : []), ...(c.because ? [c.because] : [])].map((x) => x.replace(/\.$/, "")).join(". "), institutionId: c.by.institution, institution: c.by.title, worldRef: (await this.there(tenant, c.by.institution))?.worldRef ?? "", mandateId: c.target?.id.startsWith("mandate-") ? c.target.id : null, caseId: c.by.case, step: c.by.step, role: d.role || null, facts: {},
-      who: { institution: d.institution, holder: d.holder }, stake: c.answers?.standingCheaper.because ?? "How this team works", ifNothing: "Nothing changes", standing: "inferred", recommend: null,
-      choices: [{ id: "approve", label: one ? "Open one case" : "Yes", then }, { id: "decline", label: "No", then: "Nothing changes, and it is not asked again for 30 days" }],
+      who: { institution: d.institution, holder: d.holder }, stake: c.answers?.standingCheaper.because ?? "How this team works", ifNothing: d.holder ? "Nothing changes" : `Nothing changes. Nobody can answer alone: let one person decide in ${c.to ? "both teams, or give them a team above both" : d.institution}`, standing: "inferred", recommend: null,
+      choices: !d.holder ? [] : [{ id: "approve", label: one ? "Open one case" : "Yes", then }, { id: "decline", label: "No", then: "Nothing changes, and it is not asked again for 30 days" }],
       evidence: c.evidence.map((e) => ({ step: e.caseId, by: c.by.holder, verdict: null, output: `${e.status}${e.at ? `, opened ${e.at.slice(0, 16).replace("T", " ")}` : ""}${e.shows && c.shows ? `, ${c.shows}` : ""}`, assignmentId: null })), digest: changeDigest(c),
       proposed: { kind: c.kind, target: c.target ?? null, to: c.to ?? null, terms: c.terms ?? null, answers: c.answers },
     };

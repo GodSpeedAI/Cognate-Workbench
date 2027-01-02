@@ -142,6 +142,12 @@ export function isAuthorizedDecider(decider: Decider | null | undefined, binding
   const actual = actorId.trim().toLowerCase();
   return expected !== "" && actual === expected;
 }
+/** Whether two sides are answered for by one person: the same name, and not two accounts that happen to share it. */
+/** The one person these all are, with the account where any of them has it: a name alone cannot answer. Undefined where names differ, one is missing, or two accounts are known. */
+function onePerson(all: readonly Decider[]): Decider | undefined {
+  const names = new Set(all.map((x) => low(x.holder))), accounts = new Set(all.flatMap((x) => (x.actorId ? [low(x.actorId)] : [])));
+  return names.size === 1 && !names.has("") && accounts.size <= 1 ? all.find((x) => x.actorId) ?? all[0] : undefined;
+}
 export const activeDuty = (m: Mandate): boolean => m.status === "active" || m.status === "paused";
 
 /** What follows from what in an approved model: a step from those it waits for, and a step's result from the step. */
@@ -346,41 +352,49 @@ export class Conflicts {
   /**
    * Who may settle it: whoever the approved model gives the decision in a team above those in conflict. None of the teams in
    * conflict decides for the others. One team alone is ruled by its own model. With no team above several, it is the person
-   * who answers for every side, and where that is not one person, no team is named.
+   * who answers for every side, and where that is not one person, no team is named. A side that comes without an owner, as a
+   * team or a role does, is answered for by whoever decides or settles in that team, and where programs do that, by its person if it
+   * has only one. `accountable` is who looks after the duty a change is about. It counts only where nobody decides or settles there.
    */
-  async decider(tenant: string, teams: readonly Institution[], subject: string, owners: readonly { readonly i: Institution; readonly role: string }[] = []): Promise<Decider> {
+  async decider(tenant: string, teams: readonly Institution[], subject: string | readonly string[], owners: readonly { readonly i: Institution; readonly role: string }[] = [], accountable?: { readonly institutionId: string; readonly role: string }): Promise<Decider> {
     const over = await this.above(tenant, teams), one = new Set(teams.map((t) => t.institutionId)).size === 1;
     const personBound = (i: Institution, role: string) => bindingsOf(i).some((b) => b.role === role && b.substrate === "person");
-    const right = (i: Institution) => i.manifest.interactions.find((s) => s.kind === "decision" && (low(s.id) === low(subject) || low(s.resource) === low(subject)) && personBound(i, s.performed_by))?.performed_by;
     const as = (x: Institution, role: string): Decider => {
       const b = bindingsOf(x).find((y) => y.role === role);
       return { institution: x.title, institutionId: x.institutionId, role, holder: b?.participant ?? "", ...(b?.actorId ? { actorId: b.actorId } : {}) };
     };
-    const i = over.find(right) ?? (one ? teams.find(right) : undefined);
-    if (i) return as(i, right(i)!);
-    const head = !one && over[0] && (
-      over[0].manifest.interactions.find((s) => s.kind === "decision" && personBound(over[0]!, s.performed_by))
-      ?? over[0].manifest.interactions.find((s) => s.kind === "settlement" && personBound(over[0]!, s.performed_by))
-    );
-    if (head) return as(over[0]!, head.performed_by);
+    const subjects = new Set([subject].flat().map(low).filter(Boolean));
+    const nobody: Decider = { institution: one ? teams[0]!.title : "No team above both", role: "", holder: "" };
+    // Whoever it is, it is one person in every role that qualifies. Where several people qualify it is none of them: the order things
+    // are declared in decides nothing, and nobody with less of a say steps in for them. Only a step that is not there is passed over.
+    const pick = (i: Institution, roles: readonly string[]): Decider | undefined => (roles.length ? onePerson(roles.map((r) => as(i, r))) ?? nobody : undefined);
+    const of = (i: Institution, kind: string, which: (s: Manifest["interactions"][number]) => boolean = () => true) => pick(i, i.manifest.interactions.filter((s) => s.kind === kind && personBound(i, s.performed_by) && which(s)).map((s) => s.performed_by));
+    const right = (i: Institution) => of(i, "decision", (s) => subjects.has(low(s.id)) || subjects.has(low(s.resource)));
+    const head = (i: Institution) => of(i, "decision") ?? of(i, "settlement");
+    const only = (i: Institution) => pick(i, bindingsOf(i).filter((b) => b.substrate === "person" && b.participant.trim() !== "").map((b) => b.role));
+    // In one team: whoever decides, or else settles, or else answers for the duty it is about, or else its only person.
+    const answers = (i: Institution) => head(i) ?? (accountable?.institutionId === i.institutionId && personBound(i, accountable.role) ? pick(i, [accountable.role]) : undefined) ?? only(i);
+    // The nearest teams above come first. Several that are equally near count together, as several roles of one team do.
+    const together = (level: readonly Institution[], who: (i: Institution) => Decider | undefined) => { const all = level.flatMap((i) => who(i) ?? []); return all.length ? onePerson(all) ?? nobody : undefined; };
+    for (const level of [...over, ...(one ? [teams.slice(0, 1)] : [])]) { const d = together(level, right); if (d) return d; }
+    const top = one || !over[0] ? undefined : together(over[0], head);
+    if (top) return top;
     const sides = owners.map((o) => as(o.i, o.role));
-    if (sides.length && sides.every((x) => x.holder === sides[0]!.holder) && (one || sides[0]!.holder !== "") && (one || new Set(owners.map((o) => o.i.institutionId)).size === new Set(teams.map((t) => t.institutionId)).size)) return sides[0]!;
-    const ownHead = one && teams[0] && (
-      teams[0].manifest.interactions.find((s) => s.kind === "decision" && personBound(teams[0]!, s.performed_by))
-      ?? teams[0].manifest.interactions.find((s) => s.kind === "settlement" && personBound(teams[0]!, s.performed_by))
-    );
-    if (ownHead) return as(teams[0]!, ownHead.performed_by);
-    return { institution: "No team above both", role: "", holder: "" };
+    if (one) return onePerson(sides) ?? answers(teams[0]!) ?? nobody;
+    return onePerson([...sides, ...teams.filter((t) => !owners.some((o) => o.i.institutionId === t.institutionId)).map((t) => answers(t) ?? nobody)]) ?? nobody;
   }
-  /** Teams that give work to all of these, directly or through others, and are none of them. */
-  private async above(tenant: string, teams: readonly Institution[]): Promise<Institution[]> {
+  /** Teams that give work to all of these, directly or through others, and are none of them: the nearest first, with those that are equally near together. */
+  private async above(tenant: string, teams: readonly Institution[]): Promise<Institution[][]> {
     const own = new Set(teams.map((t) => t.institutionId));
     const lists = await Promise.all([...own].map(async (id) => {
-      const found = new Set<string>(), next = [id];
-      for (let n = 0; n < next.length && n < 20; n++) for (const up of await this.standing.listed(tenant, `gives\n${next[n]}`)) if (!found.has(up)) { found.add(up); next.push(up); }
-      return found;
+      const far = new Map<string, number>([[id, 0]]), next = [id];
+      for (let n = 0; n < next.length && n < 20; n++) for (const up of await this.standing.listed(tenant, `gives\n${next[n]}`)) if (!far.has(up)) { far.set(up, far.get(next[n]!)! + 1); next.push(up); }
+      return far;
     }));
-    return (await Promise.all([...(lists[0] ?? [])].filter((id) => !own.has(id) && lists.every((l) => l.has(id))).slice(0, 5).map((id) => this.there(tenant, id)))).filter((i) => i?.status === "active");
+    const all = [...(lists[0]?.keys() ?? [])].filter((id) => !own.has(id) && lists.every((l) => l.has(id))).map((id) => ({ id, far: Math.max(...lists.map((l) => l.get(id)!)) })).sort((a, b) => a.far - b.far), last = all[4]?.far ?? Infinity;
+    const levels = new Map<number, Institution[]>();
+    for (const { id, far } of all) if (far <= last) { const i = await this.there(tenant, id); if (i?.status === "active") levels.set(far, [...(levels.get(far) ?? []), i]); }
+    return [...levels.values()];
   }
 
   /** What was found, as others may see it before anything is settled. */
@@ -444,7 +458,7 @@ export class Conflicts {
   }
   /** Does what a conflict on record says is to be done. It may be done twice. */
   async finish(tenant: string, id: string): Promise<void> {
-    const c = await this.read(tenant, id);
+    const c = await this.kept(tenant, id);
     if (c?.status === "open") { if (c.holds) await this.hold(tenant, c.holds[0], c.holds[1], c, "open"); return; }
     if (c?.status === "settled" || c?.status === "acknowledged") await this.order(tenant, c, c.answer!.choice);
     await this.standing.index(tenant, (w) => { delete w.matters?.[id]; });
@@ -497,7 +511,7 @@ export class Conflicts {
   /** What was found between this duty and others and is no longer so, because the words of one of them changed or it ended. Nobody is asked about it, and nobody waits for it, any more. */
   async outdated(tenant: string, m: Mandate, still: ReadonlySet<string>): Promise<void> {
     for (const [id, kind] of Object.entries((await this.standing.work(tenant)).matters ?? {})) {
-      const c = kind === "conflict" && !still.has(id) ? await this.read(tenant, id) : undefined;
+      const c = kind === "conflict" && !still.has(id) ? await this.kept(tenant, id) : undefined;
       // What the world itself did is over when the world says so (`saw`), and what an Expert thinks when a person has answered.
       if (c?.between.some((p) => p.id === m.mandateId) && (!activeDuty(m) || c.standing === "observed" && (c.between.length > 1 || c.class === "missing-owner" || c.class === "broken-assumption" || (c.class === "unintended-change" && !staysPut(m.terms, c.subject))))) await this.over(tenant, id);
     }
@@ -506,7 +520,7 @@ export class Conflicts {
       for (const [one, two] of [[mine, other], [theirs, m.mandateId]] as const) {
         const held = one?.against?.[two];
         for (const x of held ? [held, ...(held.more ?? [])] : []) if (!still.has(x.conflict)) {
-          const c = await this.read(tenant, x.conflict);
+          const c = await this.kept(tenant, x.conflict);
           // What the world itself did about one duty is found by no look at terms. Only the world, or the duty's new words, ends it (above).
           if (c?.standing !== "observed" || (c.class === "unintended-change" && c.between.length === 1)) continue;
           // Gone, so that the same words met again are a question again.
@@ -571,13 +585,16 @@ export class Conflicts {
     const duties = f.between.every((p) => p.kind === "duty");
     const shown = (c: Conflict) => duties || (c.talk.length < (c.talkLimit ?? MAX_TALK) && casesOf(c).some((e) => f.evidence.includes(e)));
     for (const [id, kind] of Object.entries((await this.standing.work(tenant)).matters ?? {})) {
-      const c = kind === "conflict" ? await this.read(tenant, id) : undefined;
+      const c = kind === "conflict" ? await this.kept(tenant, id) : undefined;
       if (c?.standing === "inferred" && c.status === "open" && c.class === f.class && both(c.between) === both(f.between) && shown(c)) return id;
     }
     return undefined;
   }
 
-  async read(tenant: string, id: string): Promise<Conflict | undefined> { return (await this.institutions.read<Conflict>(tenant, conflictThread(id))).record; }
+  /** What is written down, for work on the record itself. Who may settle it is not to be taken from here, nor shown from here. */
+  private async kept(tenant: string, id: string): Promise<Conflict | undefined> { return (await this.institutions.read<Conflict>(tenant, conflictThread(id))).record; }
+  /** A conflict as it is now, with whoever may settle it now. Everything outside this file reads conflicts here. */
+  async read(tenant: string, id: string): Promise<Conflict | undefined> { const c = await this.kept(tenant, id); return c && this.again(tenant, c); }
   item(c: Conflict, nowMs: number = this.standing.now()): AttentionItem | null {
     if (c.status !== "open") return null;
     // CONF-6: defer human escalation for bounded pair negotiation until the negotiation reaches its limit, yields, or times out.
@@ -587,17 +604,23 @@ export class Conflicts {
     return {
       id: `conflict:${c.id}`, kind: "conflict", at: c.at, since: c.at, title: TITLE[c.class], institutionId: "", institution: c.decidedBy.institution, worldRef: "", mandateId: a?.kind === "duty" ? a.id : null, caseId: null, step: null, role: c.decidedBy.role || null, facts: {},
       asks: pair ? `Who goes first on ${c.subject}?` : `What about ${c.subject}?`, because: c.standing === "inferred" ? `${c.because} (an Expert thinks so, ${Math.round((c.certainty ?? 0) * 100)}% sure)${c.talk.flatMap((t) => (t.about ? [` Reported again, about ${t.about}: ${t.words}`] : [])).join("")}` : c.because,
-      who: { institution: c.decidedBy.institution, holder: c.decidedBy.holder }, stake: STAKE[c.class], standing: c.standing, recommend: c.recommend,
+      who: { institution: c.decidedBy.institution, holder: c.decidedBy.holder }, decider: c.decidedBy, stake: STAKE[c.class], standing: c.standing, recommend: c.recommend,
       ifNothing: c.standing === "inferred" ? "Both go on as they are" : pair ? `${a.title} starts nothing until this is settled` : `${a?.title ?? "It"} starts nothing until this is settled`,
       choices: pair ? [{ id: "first", label: `${a.title} first`, then: `From now on ${b.title} waits while it is at work` }, { id: "after", label: `${b.title} first`, then: `From now on ${a.title} waits while it is at work` }, { id: "both", label: "Both go on", then: "Neither waits, and this is not asked again" }]
         : [{ id: "accept", label: "It is all right", then: "Work goes on, and this is not asked again" }, ...(a?.kind === "duty" ? [{ id: "pause", label: `Pause ${a.title}`, then: "It starts nothing until you say so" }] : [])],
       evidence: casesOf(c).map((e) => ({ step: e, by: "", verdict: null, output: "", assignmentId: null })), digest: sha256({ conflict: c.id, status: c.status, because: c.because, talk: c.talk.length }),
     };
   }
+  /** The same conflict with whoever may settle it now. Who could when it was written down may have left either side since. */
+  private async again(tenant: string, c: Conflict): Promise<Conflict> {
+    if (c.status !== "open") return c;
+    const now = await this.shown(tenant, { class: c.class, between: c.between, subject: c.subject, because: c.because, evidence: c.evidence, ...(c.holds ? { newer: c.holds[0] } : {}) }, c.standing, c.certainty);
+    return { ...c, decidedBy: now.decidedBy };
+  }
   async answer(tenant: string, id: string, choice: string, by: string): Promise<unknown> {
     const got = await this.institutions.read<Conflict>(tenant, conflictThread(id)), c = got.record!;
     if (c.status !== "open") throw new Error("That has been settled already. Nothing was changed");
-    // VER-1-04: recompute unresolved or non-person deciders from current teams/bindings before failing closed.
+    // VER-1-04: who may settle it is worked out from the teams and bindings as they are now, never taken from what was written down.
     const resolveDecider = async (candidate: Decider | undefined): Promise<{ deciding?: Institution; decider: Decider | null }> => {
       if (!candidate || !candidate.role) return { decider: null };
       let inst: Institution | undefined;
@@ -626,11 +649,7 @@ export class Conflicts {
         },
       };
     };
-    let resolved = await resolveDecider(c.decidedBy);
-    if (!resolved.decider) {
-      const refreshed = await this.shown(tenant, { class: c.class, between: c.between, subject: c.subject, because: c.because, evidence: c.evidence }, c.standing, c.certainty);
-      if (refreshed.decidedBy.role && refreshed.decidedBy.holder) resolved = await resolveDecider(refreshed.decidedBy);
-    }
+    const resolved = await resolveDecider((await this.again(tenant, c)).decidedBy);
     const { deciding, decider: currentDecider } = resolved;
     if (!deciding || !currentDecider) {
       throw new Error("No authorized decider is bound to this conflict; nothing was changed");

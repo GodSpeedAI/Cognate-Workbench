@@ -24,17 +24,20 @@ export function canAgentReadOrganizationOverview(input: {
 const PAGE = 50, CASES = 20;
 
 export async function overview(standing: StandingWork, tenant: string, input: Record<string, unknown>, own?: string) {
-  const s = standing.institutions, about = typeof input.about === "string" ? input.about.trim().toLowerCase() : "", after = typeof input.after === "string" ? input.after : "";
+  const s = standing.institutions, about = typeof input.about === "string" ? [...new Set(input.about.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])] : [], after = typeof input.after === "string" ? input.after : "";
   const ids = await s.registryIds(tenant), from = after ? ids.indexOf(after) + 1 : 0, teams: Institution[] = [];
   let more: string | null = null;
+  const dutiesOf = async (id: string): Promise<Mandate[]> => { const found: Mandate[] = []; for (const m of await standing.listed(tenant, `of\n${id}`)) found.push((await standing.mandate(tenant, m)).record); return found; };
   for (const id of ids.slice(from)) {
     const i = (await s.read<Institution>(tenant, institutionThread(id))).record;
-    if (!i || i.status !== "active" || (about && !JSON.stringify([i.title, i.manifest.roles, i.manifest.interactions]).toLowerCase().includes(about))) continue;
+    if (!i || i.status !== "active") continue;
+    // Each word, wherever it stands in what the team is and looks after.
+    if (about.length) { const said = JSON.stringify([i.title, i.manifest.roles, i.manifest.interactions, (await dutiesOf(id)).map((m) => m.terms)]).toLowerCase(); if (!about.every((w) => said.includes(w))) continue; }
     if (teams.length === PAGE) { more = teams.at(-1)!.institutionId; break; }
     teams.push(i);
   }
   const work = await standing.work(tenant), openEntries = Object.entries(work.open).map(([caseId, o]) => ({ caseId, ...o })), open = Object.values(work.open), capacity = await standing.resources(tenant), duties: Mandate[] = [];
-  for (const i of teams) for (const id of await standing.listed(tenant, `of\n${i.institutionId}`)) duties.push((await standing.mandate(tenant, id)).record);
+  for (const i of teams) duties.push(...await dutiesOf(i.institutionId));
   const row = <T extends object>(how: Standing, x: T) => ({ ...x, standing: how }), titled = (id: string) => teams.find((i) => i.institutionId === id)?.title ?? "";
   const conflicts = (await Promise.all(Object.entries(work.matters ?? {}).filter(([, k]) => k === "conflict").slice(0, PAGE).map(([id]) => standing.conflicts.read(tenant, id)))).flatMap((c) => (c?.status === "open" ? [c] : []));
   const conflict = (c: Conflict) => ({

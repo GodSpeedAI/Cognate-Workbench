@@ -1272,7 +1272,16 @@ export class StandingWork {
   }
 
   // ── what a person owes an answer ──
-  async attention(tenant: string): Promise<{ readonly items: readonly AttentionItem[] }> { return { items: together(await this.owed(tenant)).sort((a, b) => a.at.localeCompare(b.at)) }; }
+  /** `viewer` is the account that looks, where it is known: it is offered no answer that would be refused when it gives it. */
+  async attention(tenant: string, viewer?: string): Promise<{ readonly items: readonly AttentionItem[] }> {
+    const items = await Promise.all(together(await this.owed(tenant)).map(async (i) => {
+      if (i.kind !== "conflict" && i.kind !== "resource") return i;
+      const d = i.decider, team = d?.holder && d.institutionId ? (await this.institutions.read<Institution>(tenant, institutionThread(d.institutionId))).record : undefined;
+      const may = d?.holder && team && (viewer === undefined || isAuthorizedDecider(d, bindingsOf(team), viewer));
+      return may ? i : { ...i, choices: [], recommend: null, ifNothing: `${i.ifNothing}. ${d?.holder ? `Only ${d.holder} (${d.role}, ${d.institution}) may answer, and you are not signed in as that person. If you are ${d.holder}, give the role your account` : "Nobody answers for every side: let one person decide in each of these teams, or give them a team above both"}` };
+    }));
+    return { items: items.sort((a, b) => a.at.localeCompare(b.at)) };
+  }
   /** Every matter by itself, before those that are just alike are put together. */
   private async owed(tenant: string): Promise<AttentionItem[]> {
     const work = await this.work(tenant), items: AttentionItem[] = [], known = new Map<string, Institution>();
@@ -1545,9 +1554,9 @@ export function factsOf(c: InstitutionCase): Facts {
   const steps = Object.entries(c.steps), failed = steps.find(([, s]) => s.status === "failed" || s.verdict === "fails")?.[0];
   return { ...c.facts, case_status: c.closed ? "closed" : c.status, case_tokens: tokensOf(c), case_late: steps.some(([, s]) => s.late !== undefined), case_failed: failed ?? "none" };
 }
-/** Three or more that stopped for one reason under one duty, or lack one number, are one matter. Nothing else is put together: each needs its own yes. */
+/** Three or more that stopped for one reason under one duty, or lack one number that the same person gives, are one matter. Nothing else is put together: each needs its own yes. */
 function together(items: readonly AttentionItem[]): AttentionItem[] {
-  const groups = new Map<string, AttentionItem[]>(), key = (i: AttentionItem) => (i.kind === "stopped" ? `stopped\n${i.mandateId ?? i.institutionId}\n${i.because}` : i.kind === "resource" && i.choices[0]?.id === "raise" && i.recommend === null && i.asks.startsWith("How much") ? i.asks : i.id);
+  const groups = new Map<string, AttentionItem[]>(), key = (i: AttentionItem) => (i.kind === "stopped" ? `stopped\n${i.mandateId ?? i.institutionId}\n${i.because}` : i.kind === "resource" && i.choices[0]?.id === "raise" && i.recommend === null && i.asks.startsWith("How much") ? `${i.asks}\n${[i.decider?.holder, i.decider?.actorId].map((x) => x?.trim().toLowerCase() ?? "").join("\n")}` : i.id);
   for (const i of items) (groups.get(key(i)) ?? groups.set(key(i), []).get(key(i))!).push(i);
   return [...groups.values()].flatMap((all) => {
     if (all.length < 3) return all;
