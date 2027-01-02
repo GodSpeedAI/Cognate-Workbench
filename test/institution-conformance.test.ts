@@ -88,6 +88,15 @@ describe("TWIN-1: Workbench reads the model itself", () => {
     expect(await propose({ file: "organization.sea", text })).toMatchObject({ worldRef: world_ref, modelRead: true });
     expect(await propose()).toMatchObject({ modelRead: false }); // and it is never said that it was read when it was not
   });
+  // Workbench starts itself to read a model, so each program that is built from here has to answer, and do nothing else.
+  const entries = [...new Set(readFileSync(join(import.meta.dir, "../scripts/package.ts"), "utf8").match(/(?<=")src\/[a-z]+\.ts(?=")/g))];
+  test("every program that is built answers what a model is", async () => {
+    expect(entries).toContain("src/desktop.ts"); expect(entries).toContain("src/cli.ts");
+    for (const entry of entries) {
+      const child = Bun.spawn([process.execPath, join(import.meta.dir, "..", entry), "model-world"], { stdin: new Blob([JSON.stringify({ name: "my-org", file: "organization.sea", text })]), stdout: "pipe", stderr: "pipe", timeout: 30_000, env: { PATH: process.env.PATH, HOME: "/nonexistent" } });
+      expect([entry, JSON.parse(await new Response(child.stdout).text()), await child.exited]).toEqual([entry, { worldRef: world_ref }, 0]);
+    }
+  });
   test("another model, a model that does not hold, and a made-up digest are refused", async () => {
     await expect(propose({ file: "organization.sea", text: `${text}\nEntity "One more"\n` })).rejects.toThrow("another one than it names");
     await expect(propose({ file: "organization.sea", text: "Entity Entity {" })).rejects.toThrow("DomainForge does not accept");

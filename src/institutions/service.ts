@@ -249,7 +249,7 @@ export class InstitutionsService {
     switch (capability) {
       case "institution.list": return this.list(ctx);
       case "institution.read": return this.view(ctx.tenant, (await this.institution(ctx.tenant, input.institutionId)).record);
-      case "institution.propose": return this.#queue.run(() => this.propose(input, ctx));
+      case "institution.propose": { await this.modelOf(input); return this.#queue.run(() => this.propose(input, ctx)); }
       case "institution.activate": return this.#queue.run(() => this.activate(input, ctx));
       case "institution.rebind": return this.#queue.run(() => this.rebind(input, ctx));
       case "institution.retire": return this.#queue.run(() => this.retire(input, ctx));
@@ -439,18 +439,20 @@ export class InstitutionsService {
     return { standing: "declared" as const, roles: plan.roles, stages: revision.items, blockers: plan.blockers, canActivate: plan.blockers.length === 0, gaps: i.manifest.gaps };
   }
 
+  /** Whoever sends the model along has its digest worked out here as well, instead of being taken at their word. Nothing else waits for it. */
+  private async modelOf(input: Input): Promise<void> {
+    const model = input.model as { file?: unknown; text?: unknown } | null | undefined;
+    if (model !== undefined) await readsAs(readManifest(input.manifest).world_ref, words(model?.file, "model.file", 110), typeof model?.text === "string" ? model.text : "");
+  }
   private async propose(input: Input, ctx: HandlerContext) {
     const title = words(input.title, "title", 100);
     const manifest = readManifest(input.manifest);
     const bindings = readBindings(input.bindings, manifest);
     const plan = compilePlan(manifest, bindings);
-    // Whoever sends the model along has its digest worked out here as well, instead of being taken at their word.
-    const model = input.model as { file?: unknown; text?: unknown } | undefined;
-    if (model !== undefined) await readsAs(manifest.world_ref, words(model?.file, "model.file", 110), typeof model.text === "string" ? model.text : "");
     if ((await this.registryCount(ctx.tenant)) >= MAX_INSTITUTIONS) throw new Error(`At most ${MAX_INSTITUTIONS} institutions can be kept`);
     const institutionId = `inst-${randomUUID()}`, manifestDigest = sha256(manifest);
     const record: Institution = {
-      schema: 1, institutionId, title, worldRef: manifest.world_ref, manifestDigest, manifest, modelRead: model !== undefined, status: "proposed", revision: 1,
+      schema: 1, institutionId, title, worldRef: manifest.world_ref, manifestDigest, manifest, modelRead: input.model !== undefined, status: "proposed", revision: 1,
       revisions: [{ revision: 1, bindings, items: plan.stages, at: this.now(), by: ctx.actor.id }], expertIds: [], teamIds: [], caseIds: [],
     };
     await this.write(ctx.tenant, institutionThread(institutionId), record, 0);
@@ -1334,7 +1336,7 @@ export class InstitutionsService {
     return {
       institution: {
         standing: "declared" as const,
-        institutionId: record.institutionId, title: record.title, status: record.status, worldRef: record.worldRef, revision: record.revision,
+        institutionId: record.institutionId, title: record.title, status: record.status, worldRef: record.worldRef, modelRead: record.modelRead === true, revision: record.revision,
         manifestDigest: record.manifestDigest, digest: digestOf(record.manifestDigest, revision.bindings), expertIds: record.expertIds, teamIds: record.teamIds,
         revisions: record.revisions.map((r) => ({ revision: r.revision, at: r.at, by: r.by, bindings: r.bindings, without: r.without ?? [], always: r.always ?? [] })), temporary: record.temporary ?? null,
       },

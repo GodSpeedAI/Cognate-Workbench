@@ -5,12 +5,13 @@ import { Graph } from "@godspeedai/domainforge";
 import { packaged, resourcePath } from "../resources.ts";
 
 const MAX_MODEL = 4_000_000, READ_MS = 30_000;
-/** Run by `readsAs` in a process of its own: which world the text on standard input is. */
+const tell = async (answer: object): Promise<void> => { await Bun.write(Bun.stdout, `${JSON.stringify(answer)}\n`); };
+/** Run by `readsAs` in a process of its own, which is this same program: every entry point has to answer it. Which world the text on standard input is. */
 export async function tellWorld(): Promise<number> {
   try {
     const { name, file, text } = JSON.parse(await Bun.stdin.text()) as Record<"name" | "file" | "text", string>;
-    console.log(JSON.stringify({ worldRef: Graph.worldRefFromIdentityJson(name, Graph.domainModelIdentityJson(file, JSON.stringify({ [file]: text }))) }));
-  } catch (e) { console.log(JSON.stringify({ refused: String((e as Error).message ?? e).slice(0, 300) })); }
+    await tell({ worldRef: Graph.worldRefFromIdentityJson(name, Graph.domainModelIdentityJson(file, JSON.stringify({ [file]: text }))) });
+  } catch (e) { await tell({ refused: String((e as Error).message ?? e).slice(0, 300) }); }
   return 0;
 }
 /**
