@@ -135,7 +135,7 @@ describe("ORCH-1 & ORCH-7: real model-backed institutional orchestrators", () =>
           if (stepCount === 1) return call("team_member", { teamId: orchTeamId, expertId: extraWorkerId });
           if (stepCount === 2) {
             intermediateExtraWorkerPresent = state.teams[orchTeamId]!.members.some((m) => m.expertId === extraWorkerId);
-            return call("team_ask", { institutionId: helperInstId, requestId: "orch7-ask-1", text: "Need disk capacity check", facts: { shelf: "A", stock: 1 } });
+            return call("team_ask", { institutionId: helperInstId, requestId: "orch7-ask-1", text: "Need disk capacity check", facts: { shelf: "A", stock: 1, payment: 1_000_000 } });
           }
           if (stepCount === 3) {
             const lastTool = [...request.messages].reverse().find((m) => m.role === "tool");
@@ -230,6 +230,9 @@ describe("ORCH-1 & ORCH-7: real model-backed institutional orchestrators", () =>
       expect(parentCaseId).toBeTruthy();
       expect(helperView.cases[0].origin?.id).toBe(parentCaseId);
       expect(helperView.cases[0].origin?.chain).toContain(opsId);
+      // A payment an Expert wrote was allowed by nobody, so none of it counts as allowed.
+      expect(helperView.cases[0].facts.payment).toBe(1_000_000);
+      expect((await loop(app).institutions.read<Any>("local", `institutions:case:${helperView.cases[0].caseId}`)).record?.handed).toBe(0);
       // VER-1-03: concurrent and replayed team_ask calls with the same requestId resolve to one case.
       expect(concurrentAskResults).toHaveLength(2);
       expect(concurrentAskResults[0]!.caseId).toBe(concurrentAskResults[1]!.caseId);

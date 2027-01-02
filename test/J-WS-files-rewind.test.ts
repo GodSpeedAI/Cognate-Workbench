@@ -34,6 +34,7 @@ async function repo(): Promise<string> {
   return dir;
 }
 
+const git = (dir: string, ...args: string[]): string => { const r = Bun.spawnSync(["git", "-C", dir, ...args]); if (!r.success) throw new Error(r.stderr.toString()); return r.stdout.toString(); };
 const read = (dir: string, name: string) => readFile(join(dir, name), "utf8");
 
 describe("rewinding files", () => {
@@ -361,6 +362,32 @@ describe("rewinding files, states that differ from the copy", () => {
     await rewindTo(world, dir, undo);
     expect(existsSync(join(dir, "many"))).toBe(false);
   }, 120_000);
+
+  test("in a folder below the top, what was staged since is rewound, and no other repository is touched", async () => {
+    // The repository lies in another one, which a path read from the wrong place would reach.
+    const outer = await repo(), dir = join(outer, "inner"), below = join(dir, "s");
+    await mkdir(below, { recursive: true });
+    git(dir, "init", "-q");
+    await writeFile(join(below, "a.txt"), "first\n");
+    git(dir, "add", "."); git(dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "first");
+    await checkpointFiles(world, below, "run-1");
+    await writeFile(join(below, "a.txt"), "second\n");
+    git(dir, "add", "s/a.txt");
+    await rewindFiles(world, below, "run-1");
+    expect(await read(below, "a.txt")).toBe("first\n");
+    expect(git(dir, "status", "--porcelain")).toBe("");
+    for (const at of [outer, dir]) expect(existsSync(join(at, ".git", "index.lock"))).toBe(false);
+  });
+
+  test("too many files are refused by their number, before each is opened", async () => {
+    const dir = await repo();
+    await mkdir(join(dir, "many"));
+    await Promise.all(Array.from({ length: 2_001 }, (_, at) => writeFile(join(dir, "many", `${at}`), "x")));
+    const from = performance.now();
+    await expect(checkpointFiles(world, dir, "run-1")).rejects.toThrow();
+    const many = performance.now() - from;
+    expect(many).toBeLessThan(2_000);
+  });
 
   test("a file ignored since the message refuses without its new bytes entering Git", async () => {
     const dir = await repo();

@@ -178,6 +178,8 @@ async function take(folder: Folder, { extra = [], keep = [], skip = [], only = f
   const skipped = only ? [] : listed.filter(path => covered(skip, path));
   const paths = [...new Set([...(only ? [] : listed.filter(path => !covered(skip, path))), ...extra])].filter(path => only || !alone.has(path) || keep.includes(path)).sort();
   ignored.push(...skipped);
+  // How many is known already. Too many is said before each is opened: this runs before every turn.
+  limit(paths.length, 0);
   let bytes = 0;
   for (const batch of batches(paths)) bytes += Number(await folder.read(SIZES, batch));
   limit(paths.length, bytes);
@@ -269,7 +271,8 @@ export async function rewindTo(provider: ExecutionWorldProvider, directory: stri
   if (head !== target.head) throw refuse("A commit was made or the branch changed since then.");
   const after = point.after !== undefined ? await load(folder, point.after) : undefined;
   // Held from the first look to the last write, so the index cannot change or turn out unwritable.
-  const index = (await folder.git(["rev-parse", "--git-path", "index"])).replace(/\n$/, "");
+  // Absolute: Git goes to the top of the repository before it reads GIT_INDEX_FILE, so a path from a folder below it would name another place.
+  const index = (await folder.git(["rev-parse", "--path-format=absolute", "--git-path", "index"])).replace(/\n$/, "");
   const lock = `${index}.lock`;
   if ((await folder.sh('set -C; : > "$1"', [lock])).code !== 0) throw refuse("Git is busy in this repository (index.lock exists): try again.");
   let held = true;
